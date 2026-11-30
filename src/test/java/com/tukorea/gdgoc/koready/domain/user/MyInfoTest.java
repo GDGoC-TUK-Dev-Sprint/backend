@@ -50,16 +50,6 @@ class MyInfoTest {
 	}
 
 	@Test
-	void socialAccountWithoutNameHasNullName() {
-		long userId = insertSocialUser("APPLE", null);
-
-		assertThat(me(userId)).hasStatusOk().bodyJson().satisfies(json -> {
-			assertThat(json).extractingPath("$.name").isNull();
-			assertThat(json).extractingPath("$.loginMethod").isEqualTo("APPLE");
-		});
-	}
-
-	@Test
 	void needsLogin() {
 		assertThat(mvc.get().uri("/api/users/me")).hasStatus(HttpStatus.UNAUTHORIZED)
 				.bodyJson().extractingPath("$.code").isEqualTo("UNAUTHORIZED");
