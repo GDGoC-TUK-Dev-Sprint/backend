@@ -35,7 +35,7 @@ record CostEstimate(List<Day> days, Map<ExpenseItem, Source> sources, List<Strin
 	}
 
 	/** 항목 금액의 근거 데이터 */
-	enum Source { CARD_STATS, ROUTE_FARES, PLACE_FEES, NO_DATA }
+	enum Source { CARD_STATS, ROUTE_FARES, PLACE_FEES, MEAL_PRICE, NO_DATA }
 
 	record Day(TripDay tripDay, Map<ExpenseItem, Range> items) {
 

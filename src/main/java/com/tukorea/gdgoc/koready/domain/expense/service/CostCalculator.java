@@ -30,7 +30,11 @@ import org.springframework.stereotype.Component;
 /**
  * 여행 일정으로 항목별·일자별 1인 예상 경비 범위를 계산한다. 숙박·항공은 경비에 넣지 않는다.
  * <ul>
- *   <li>식비·쇼핑·기타: 방한 외국인 카드 소비 통계(국적별) → 1인 평균 소비 × 업종 비율 ÷ 체류일 가정. 최근 월들의 최소~최대가 범위</li>
+ *   <li>식비: 그날 식사 일정 수 × 1끼 단가 범위(설정값). 식사 일정은 mealType이 있거나 식사류 음식점(한식·외국식)인 일정이고,
+ *       카페·간이음식은 식사로 세지 않는다</li>
+ *   <li>기타: 레저 업종 카드 소비 통계(국적별 1일 1인)를 체험·레저 장소가 있는 날에만 넣는다. 의료·여행 업종은 넣지 않는다</li>
+ *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다</li>
+ *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 평균 소비 × 업종 비율 ÷ 체류일 가정. 최근 월들의 최소~최대가 범위</li>
  *   <li>교통: 이동 구간(Leg) 운임 합계 (택시 요금은 계산하지 않는다). 최소=최대</li>
  *   <li>관광·입장료: 식사 자리가 아닌 일정 장소의 성인 요금. 같은 장소의 성인 요금이 여럿이면 최소~최대</li>
  * </ul>
@@ -47,9 +51,24 @@ class CostCalculator {
 	 * 업종 묶음은 팀 확인이 필요하다.
 	 */
 	private static final Map<ExpenseItem, Set<Industry>> STAT_ITEMS = Map.of(
-			ExpenseItem.FOOD, Set.of(Industry.FOOD),
 			ExpenseItem.SHOPPING, Set.of(Industry.SHOPPING),
-			ExpenseItem.OTHER, Set.of(Industry.LEISURE, Industry.MEDICAL, Industry.TRAVEL));
+			ExpenseItem.OTHER, Set.of(Industry.LEISURE));
+
+	/**
+	 * 식사로 세는 음식점 중분류: FD01(한식 등 식당), FD02(중식·일식·서양식 등 외국식).
+	 * FD03(간이음식)·FD05(카페·찻집)는 식사로 세지 않는다. 간이음식 처리는 팀 확인이 필요하다.
+	 */
+	private static final Set<String> MEAL_CLASS2_CODES = Set.of("FD01", "FD02");
+
+	/**
+	 * 기타(레저)를 넣는 장소: 레저스포츠(LS)·체험관광(EX) 대분류, 테마공원(VE02) 중분류.
+	 * 의료·여행 업종은 일정에 고를 장소가 없어 경비에서 뺀다. 축제·공연·행사(EV)는 팀 확인이 필요해 넣지 않았다.
+	 */
+	private static final Set<String> LEISURE_CLASS1_CODES = Set.of("LS", "EX");
+	private static final Set<String> LEISURE_CLASS2_CODES = Set.of("VE02");
+
+	/** 쇼핑을 넣는 장소: 쇼핑(SH) 대분류 전체 (백화점·쇼핑몰·면세점·전문상가·시장 등) */
+	private static final Set<String> SHOPPING_CLASS1_CODES = Set.of("SH");
 
 	private final TripScheduleRepository schedule;
 	private final CostStatsRepository stats;
@@ -65,7 +84,17 @@ class CostCalculator {
 		List<TripScheduleRepository.LegFare> legs = schedule.findLegFares(trip.getId());
 		Map<Long, Integer> fareByDay = fareByDay(legs);
 		int fareUnavailableLegs = (int) legs.stream().filter(leg -> leg.getFareKrw() == null).count();
-		Fees fees = feeByDay(trip.getId());
+		List<TripScheduleRepository.ItemRef> scheduleItems = schedule.findItems(trip.getId());
+		Map<Long, CostEstimate.Range> foodByDay = foodByDay(scheduleItems);
+		Set<Long> shoppingDays = scheduleItems.stream()
+				.filter(CostCalculator::isShopping)
+				.map(TripScheduleRepository.ItemRef::getDayId)
+				.collect(Collectors.toSet());
+		Set<Long> leisureDays = scheduleItems.stream()
+				.filter(CostCalculator::isLeisure)
+				.map(TripScheduleRepository.ItemRef::getDayId)
+				.collect(Collectors.toSet());
+		Fees fees = feeByDay(scheduleItems);
 
 		List<CostEstimate.Day> result = new ArrayList<>();
 		for (TripDay day : days) {
@@ -73,6 +102,13 @@ class CostCalculator {
 			for (ExpenseItem item : STAT_ITEMS.keySet()) {
 				items.put(item, statPerDay.getOrDefault(item, CostEstimate.Range.ZERO));
 			}
+			if (!shoppingDays.contains(day.getId())) {
+				items.put(ExpenseItem.SHOPPING, CostEstimate.Range.ZERO);
+			}
+			if (!leisureDays.contains(day.getId())) {
+				items.put(ExpenseItem.OTHER, CostEstimate.Range.ZERO);
+			}
+			items.put(ExpenseItem.FOOD, foodByDay.getOrDefault(day.getId(), CostEstimate.Range.ZERO));
 			int fare = fareByDay.getOrDefault(day.getId(), 0);
 			items.put(ExpenseItem.TRANSPORT, new CostEstimate.Range(fare, fare));
 			items.put(ExpenseItem.SIGHTSEEING, fees.byDay().getOrDefault(day.getId(), CostEstimate.Range.ZERO));
@@ -84,12 +120,13 @@ class CostCalculator {
 		for (ExpenseItem item : STAT_ITEMS.keySet()) {
 			sources.put(item, statSource);
 		}
+		sources.put(ExpenseItem.FOOD, CostEstimate.Source.MEAL_PRICE);
 		sources.put(ExpenseItem.TRANSPORT, CostEstimate.Source.ROUTE_FARES);
 		sources.put(ExpenseItem.SIGHTSEEING, CostEstimate.Source.PLACE_FEES);
 		return new CostEstimate(result, sources, List.copyOf(statMonths), fees.unknownPlaces(), fareUnavailableLegs);
 	}
 
-	/** 식비·쇼핑·기타의 1일 1인 범위. 통계가 없는 국적이면 빈 맵. 계산에 쓴 달을 usedMonths에 담는다 */
+	/** 쇼핑·기타의 1일 1인 범위. 통계가 없는 국적이면 빈 맵. 계산에 쓴 달을 usedMonths에 담는다 */
 	private Map<ExpenseItem, CostEstimate.Range> statPerDay(String countryCode, Set<String> usedMonths) {
 		List<CostStatsRepository.MonthStat> months =
 				stats.findMonthStats(countryCode, PageRequest.of(0, Math.max(1, properties.statMonths())));
@@ -147,14 +184,42 @@ class CostCalculator {
 		return sums;
 	}
 
+	/** 일자별 식비 범위 = 식사 일정 수 × 1끼 단가 범위 */
+	private Map<Long, CostEstimate.Range> foodByDay(List<TripScheduleRepository.ItemRef> scheduleItems) {
+		int min = Math.max(0, properties.mealPriceMinKrw());
+		int max = Math.max(min, properties.mealPriceMaxKrw());
+		CostEstimate.Range perMeal = new CostEstimate.Range(min, max);
+		Map<Long, Integer> mealCounts = new HashMap<>();
+		for (TripScheduleRepository.ItemRef item : scheduleItems) {
+			if (isMeal(item)) {
+				mealCounts.merge(item.getDayId(), 1, Integer::sum);
+			}
+		}
+		Map<Long, CostEstimate.Range> byDay = new HashMap<>();
+		mealCounts.forEach((dayId, count) -> byDay.put(dayId, perMeal.times(count)));
+		return byDay;
+	}
+
+	private static boolean isShopping(TripScheduleRepository.ItemRef item) {
+		return SHOPPING_CLASS1_CODES.contains(item.getClass1Code());
+	}
+
+	private static boolean isLeisure(TripScheduleRepository.ItemRef item) {
+		return LEISURE_CLASS1_CODES.contains(item.getClass1Code()) || LEISURE_CLASS2_CODES.contains(item.getClass2Code());
+	}
+
+	private static boolean isMeal(TripScheduleRepository.ItemRef item) {
+		return item.getMealType() != null || MEAL_CLASS2_CODES.contains(item.getClass2Code());
+	}
+
 	/** 일자별 입장료 범위와 성인 요금을 모르는 장소 수 (무료 장소 제외) */
 	private record Fees(Map<Long, CostEstimate.Range> byDay, int unknownPlaces) {
 	}
 
 	/** 일자별 입장료 범위 (식사 자리는 식비로 보므로 뺀다) */
-	private Fees feeByDay(Long tripId) {
-		List<TripScheduleRepository.ItemRef> items = schedule.findItems(tripId).stream()
-				.filter(item -> item.getMealType() == null)
+	private Fees feeByDay(List<TripScheduleRepository.ItemRef> scheduleItems) {
+		List<TripScheduleRepository.ItemRef> items = scheduleItems.stream()
+				.filter(item -> !isMeal(item))
 				.toList();
 		if (items.isEmpty()) {
 			return new Fees(Map.of(), 0);

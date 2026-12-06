@@ -202,13 +202,24 @@ public class ExpenseService {
 		List<CostEstimateResponse.Limitation> result = new ArrayList<>();
 		if (estimate.sources().containsValue(CostEstimate.Source.CARD_STATS)) {
 			result.add(new CostEstimateResponse.Limitation("CARD_SPENDING_ONLY", language.pick(
-					"식비·쇼핑·기타는 카드 결제 통계 기준이라 현금 지출은 들어 있지 않아요.",
-					"Food, shopping and other costs are based on card payment statistics and exclude cash spending.")));
+					"쇼핑·기타는 카드 결제 통계 기준이라 현금 지출은 들어 있지 않아요.",
+					"Shopping and other costs are based on card payment statistics and exclude cash spending.")));
+			result.add(new CostEstimateResponse.Limitation("SHOPPING_PLACE_DAYS", language.pick(
+					"쇼핑은 쇼핑 장소가 있는 날에만 넣었어요.",
+					"Shopping is only counted on days with a shopping place.")));
+			result.add(new CostEstimateResponse.Limitation("OTHER_LEISURE_ONLY", language.pick(
+					"기타는 체험·레저 장소가 있는 날의 레저 소비만 넣었고, 의료·여행 소비는 포함하지 않았어요.",
+					"Other costs only include leisure spending on days with activity places; medical and travel spending is not included.")));
+		}
+		if (estimate.sources().containsValue(CostEstimate.Source.MEAL_PRICE)) {
+			result.add(new CostEstimateResponse.Limitation("MEAL_PRICE_ASSUMED", language.pick(
+					"식비는 식사 일정 수에 1끼 단가를 가정해 곱한 값이에요. 카페·간이음식은 식비에 넣지 않았어요.",
+					"Food is the number of planned meals times an assumed price per meal. Cafes and snack places are not counted.")));
 		}
 		if (estimate.sources().containsValue(CostEstimate.Source.NO_DATA)) {
 			result.add(new CostEstimateResponse.Limitation("NO_CARD_STATS", language.pick(
-					"이 국적의 카드 소비 통계가 없어 식비·쇼핑·기타를 계산하지 못했어요.",
-					"No card spending statistics for this nationality, so food, shopping and other costs are not estimated.")));
+					"이 국적의 카드 소비 통계가 없어 쇼핑·기타를 계산하지 못했어요.",
+					"No card spending statistics for this nationality, so shopping and other costs are not estimated.")));
 		}
 		if (estimate.feeUnknownPlaces() > 0) {
 			int n = estimate.feeUnknownPlaces();
