@@ -367,10 +367,10 @@ class TripRouteTest {
 		}
 
 		@Test
-		void confirmedTripCannotBeEdited() {
+		void confirmedTripCanBeEdited() {
 			confirm();
 
-			assertError(route(placeA), HttpStatus.CONFLICT, "TRIP_CONFIRMED");
+			assertThat(route(placeA)).hasStatus(HttpStatus.CREATED);
 		}
 
 		@Test
@@ -380,9 +380,6 @@ class TripRouteTest {
 			assertError(mvc.post().uri("/api/trips/{tripId}/route", tripId).header("X-Dev-User-Id", other)
 					.contentType(MediaType.APPLICATION_JSON).content(body(nineteen)).exchange(),
 					HttpStatus.NOT_FOUND, "TRIP_NOT_FOUND");
-
-			confirm();
-			assertError(route(placeA, placeA), HttpStatus.CONFLICT, "TRIP_CONFIRMED");
 		}
 
 		@Test

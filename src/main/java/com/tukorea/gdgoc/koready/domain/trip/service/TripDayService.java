@@ -50,7 +50,6 @@ public class TripDayService {
 	@Transactional
 	public TripDayResponse reorder(Long userId, Long tripId, int dayNumber, List<Long> itemIds, Language language) {
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		trip.requireEditable();
 		TripDay day = findDay(trip, dayNumber, true);
 
 		Map<Long, TripItem> itemsById = day.getItems().stream()
@@ -69,7 +68,6 @@ public class TripDayService {
 	@Transactional
 	public TripDayResponse deleteItem(Long userId, Long tripId, Long itemId, Language language) {
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		trip.requireEditable();
 		TripItem item = items.findInTrip(trip.getId(), itemId)
 				.orElseThrow(() -> new ApiException(ErrorCode.ITEM_NOT_FOUND));
 		TripDay day = days.findByIdForUpdate(item.getTripDay().getId())

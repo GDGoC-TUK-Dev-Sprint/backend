@@ -226,16 +226,11 @@ class TripPinTest {
 		assertThat(jdbc.queryForObject("SELECT stay_type FROM trips WHERE id = ?", String.class, tripId)).isEqualTo("AREA");
 	}
 
-	/** 확정한 여행·남의 여행은 핀이 아닌 숙소와 같은 순서로 네이버를 부르기 전에 거절한다 */
+	/** 남의 여행은 핀이 아닌 숙소와 같은 순서로 네이버를 부르기 전에 거절한다 */
 	@Test
-	void confirmedOrOthersTripIsRejectedBeforeNaver() {
+	void othersTripIsRejectedBeforeNaver() {
 		long tripId = create(trip(MYEONGDONG_AREA));
-		jdbc.update("UPDATE trips SET status = 'CONFIRMED', confirmed_at = now() WHERE id = ?", tripId);
 
-		assertThat(put(tripId, userId, trip(MYEONGDONG_PIN)))
-				.hasStatus(HttpStatus.CONFLICT)
-				.bodyJson()
-				.extractingPath("$.code").isEqualTo("TRIP_CONFIRMED");
 		assertThat(put(tripId, insertUser(), trip(MYEONGDONG_PIN)))
 				.hasStatus(HttpStatus.NOT_FOUND)
 				.bodyJson()
