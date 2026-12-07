@@ -21,8 +21,9 @@ public interface TripScheduleRepository extends Repository<TripDay, Long> {
 	@Query("select l.tripDay.id as dayId, l.fareKrw as fareKrw from Leg l where l.tripDay.trip.id = :tripId")
 	List<LegFare> findLegFares(Long tripId);
 
-	/** 여행의 모든 일정 항목 (식사 자리면 mealType이 있다). feeType은 장소의 요금 유형 */
-	@Query("select i.tripDay.id as dayId, i.mealType as mealType, i.place.id as placeId, i.place.feeType as feeType "
+	/** 여행의 모든 일정 항목 (식사 자리면 mealType이 있다). feeType은 장소의 요금 유형, class2Code는 장소의 중분류 */
+	@Query("select i.tripDay.id as dayId, i.mealType as mealType, i.place.id as placeId, i.place.feeType as feeType, "
+			+ "i.place.class1Code as class1Code, i.place.class2Code as class2Code "
 			+ "from TripItem i where i.tripDay.trip.id = :tripId")
 	List<ItemRef> findItems(Long tripId);
 
@@ -44,6 +45,10 @@ public interface TripScheduleRepository extends Repository<TripDay, Long> {
 		Long getPlaceId();
 
 		FeeType getFeeType();
+
+		String getClass1Code();
+
+		String getClass2Code();
 	}
 
 	interface FeeRow {

@@ -23,6 +23,7 @@ final class ExpenseLabels {
 					"KTO Data Lab foreign visitor card spending (per-visitor average ÷ assumed " + referenceStayDays + "-day stay)");
 			case ROUTE_FARES -> language.pick("이동 구간 대중교통 운임 (택시 제외)", "Transit fares per leg (taxi excluded)");
 			case PLACE_FEES -> language.pick("장소별 성인 입장료", "Adult admission fee per place");
+			case MEAL_PRICE -> language.pick("식사 일정 수 × 1끼 단가 가정", "Number of meals planned × assumed price per meal");
 			case NO_DATA -> language.pick("이 국적의 통계 데이터가 없습니다", "No statistics for this nationality");
 		});
 	}
