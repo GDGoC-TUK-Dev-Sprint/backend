@@ -150,6 +150,31 @@ class TripDayTest {
 		}
 
 		@Test
+		void faresAreConvertedToDisplayCurrency() {
+			jdbc.update("UPDATE legs SET fare_krw = 1500 WHERE trip_day_id = ? AND fare_krw IS NULL", dayId);
+			useUsdRate();
+
+			MvcTestResult result = mvc.get().uri("/api/trips/{tripId}/days/{dayNumber}", tripId, 1)
+					.header("X-Dev-User-Id", userId).header("X-Currency", "USD").exchange();
+
+			// 대중교통 두 구간 1,500원씩: 구간 1.07달러, 합계 3,000원 = 2.14달러
+			assertThat(result).hasStatusOk();
+			assertThat(read(result, "$.legs[1].fare.amount")).isEqualTo(1.07);
+			assertThat(read(result, "$.legs[1].fare.currency")).isEqualTo("USD");
+			assertThat(read(result, "$.summary.farePerPerson.amount")).isEqualTo(2.14);
+			assertThat(read(result, "$.summary.farePerPerson.currency")).isEqualTo("USD");
+		}
+
+		@Test
+		void foreignCurrencyWithoutRateIsUnavailable() {
+			jdbc.update("DELETE FROM exchange_rates");
+
+			assertError(mvc.get().uri("/api/trips/{tripId}/days/{dayNumber}", tripId, 1)
+					.header("X-Dev-User-Id", userId).header("X-Currency", "USD").exchange(),
+					HttpStatus.SERVICE_UNAVAILABLE, "EXCHANGE_RATE_UNAVAILABLE");
+		}
+
+		@Test
 		void warnsOnlyForItemsOutsideOpeningHours() {
 			MvcTestResult result = get(tripId, 1);
 
@@ -364,6 +389,30 @@ class TripDayTest {
 
 			assertError(delete(tripId, itemA), HttpStatus.CONFLICT, "TRIP_CONFIRMED");
 		}
+
+		@Test
+		void editedDayIsReturnedInDisplayCurrency() {
+			useUsdRate();
+
+			MvcTestResult result = mvc.delete().uri("/api/trips/{tripId}/items/{itemId}", tripId, itemB)
+					.header("X-Dev-User-Id", userId).header("X-Currency", "USD").exchange();
+
+			// 먼 장소 B를 빼면 모두 도보라 운임은 0달러
+			assertThat(result).hasStatusOk();
+			assertThat(read(result, "$.summary.farePerPerson.amount")).isEqualTo(0.0);
+			assertThat(read(result, "$.summary.farePerPerson.currency")).isEqualTo("USD");
+		}
+
+		@Test
+		void foreignCurrencyWithoutRateDoesNotEdit() {
+			jdbc.update("DELETE FROM exchange_rates");
+
+			assertError(mvc.delete().uri("/api/trips/{tripId}/items/{itemId}", tripId, itemB)
+					.header("X-Dev-User-Id", userId).header("X-Currency", "USD").exchange(),
+					HttpStatus.SERVICE_UNAVAILABLE, "EXCHANGE_RATE_UNAVAILABLE");
+			assertThat(jdbc.queryForObject("SELECT count(*) FROM trip_items WHERE trip_day_id = ?", Integer.class, dayId))
+					.isEqualTo(3);
+		}
 	}
 
 	// --- 요청
@@ -444,6 +493,15 @@ class TripDayTest {
 				INSERT INTO trip_items (trip_day_id, seq, place_id, origin, arrive_time, depart_time, stay_minutes)
 				VALUES (?, ?, ?, 'SELECTED', '00:00', '00:00', ?) RETURNING id
 				""", Long.class, dayId, seq, placeId, stayMinutes);
+	}
+
+	/** 1달러 = 1,400원 */
+	private void useUsdRate() {
+		jdbc.update("DELETE FROM exchange_rates WHERE currency = 'USD'");
+		jdbc.update("""
+				INSERT INTO exchange_rates (rate_date, currency, krw_per_unit, fetched_at)
+				VALUES ('2026-10-30', 'USD', 1400.0000, now())
+				""");
 	}
 
 	private void confirm() {
