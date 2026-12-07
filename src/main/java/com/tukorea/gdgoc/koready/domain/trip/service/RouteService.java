@@ -51,7 +51,7 @@ public class RouteService {
 
 	/**
 	 * 동선을 만든다. 조건 다시 저장·확정과 겹치지 않게 사용자 행을 먼저 잠근다 (겹치면 바뀐 기간으로 지운 동선을 옛 기간으로
-	 * 다시 만들거나 확정한 여행을 고칠 수 있다). 오류는 여행 없음(404) → 확정(409) → 중복(400) → 장소 수(400) → 후보 범위(400) 순서로 본다.
+	 * 다시 만들거나 확정한 여행을 고칠 수 있다). 오류는 여행 없음(404) → 중복(400) → 장소 수(400) → 후보 범위(400) 순서로 본다.
 	 * 일자는 여행 일수만큼 만들고(장소가 없는 날 포함), 넣지 못한 담은 장소는 저장하지 않고 이유와 함께 돌려준다
 	 * (자동으로 채운 장소는 못 넣어도 알리지 않는다).
 	 */
@@ -60,7 +60,6 @@ public class RouteService {
 			DisplayCurrency currency) {
 		tripService.lockUser(userId);
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		trip.requireEditable();
 		validate(trip, placeIds);
 
 		int fillCount = trip.getDays() * candidateProperties.recommendedMinPerDay() - placeIds.size();

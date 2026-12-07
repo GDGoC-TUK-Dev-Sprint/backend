@@ -57,7 +57,6 @@ public class TripDayService {
 	public TripDayResponse reorder(Long userId, Long tripId, int dayNumber, List<Long> itemIds, Language language,
 			DisplayCurrency currency) {
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		trip.requireEditable();
 		BigDecimal krwPerUnit = exchangeService.krwPerUnit(currency);
 		TripDay day = findDay(trip, dayNumber, true);
 
@@ -78,7 +77,6 @@ public class TripDayService {
 	public TripDayResponse deleteItem(Long userId, Long tripId, Long itemId, Language language,
 			DisplayCurrency currency) {
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		trip.requireEditable();
 		BigDecimal krwPerUnit = exchangeService.krwPerUnit(currency);
 		TripItem item = items.findInTrip(trip.getId(), itemId)
 				.orElseThrow(() -> new ApiException(ErrorCode.ITEM_NOT_FOUND));

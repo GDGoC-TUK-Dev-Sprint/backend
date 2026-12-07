@@ -132,31 +132,14 @@ class TripUpdateTest {
 		assertThat(routeRows(dayId)).containsExactly(1L, 1L, 1L);
 	}
 
+	/** 확정한 여행도 조건을 다시 저장할 수 있다 */
 	@Test
-	void confirmedTripCannotChange() {
+	void confirmedTripCanChange() {
 		jdbc.update("UPDATE trips SET status = 'CONFIRMED', confirmed_at = now() WHERE id = ?", tripId);
 
-		assertThat(put(trip(MYEONGDONG).replace("\"partySize\": 2", "\"partySize\": 4")))
-				.hasStatus(HttpStatus.CONFLICT)
-				.bodyJson()
-				.isLenientlyEqualTo("""
-						{"code": "TRIP_CONFIRMED", "fields": []}
-						""");
+		assertThat(put(trip(MYEONGDONG).replace("\"partySize\": 2", "\"partySize\": 4"))).hasStatusOk();
 		entityManager.flush();
-		assertThat(jdbc.queryForObject("SELECT party_size FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(2);
-	}
-
-	/** 확정한 여행은 요청 값을 보기 전에 거절한다 (이미 시작한 확정 여행을 같은 날짜로 보내도 409) */
-	@Test
-	void confirmedTripIsRejectedBeforeConditions() {
-		jdbc.update("""
-				UPDATE trips SET status = 'CONFIRMED', confirmed_at = now(), start_date = '2026-10-31' WHERE id = ?
-				""", tripId);
-
-		assertThat(put(trip(MYEONGDONG).replace("2026-11-10", "2026-10-31").replace("\"partySize\": 2", "\"partySize\": 0")))
-				.hasStatus(HttpStatus.CONFLICT)
-				.bodyJson()
-				.extractingPath("$.code").isEqualTo("TRIP_CONFIRMED");
+		assertThat(jdbc.queryForObject("SELECT party_size FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
 	}
 
 	/** 만들기와 달리 끝나지 않은 확정 여행이 있어도 막지 않는다 (만들기와 확정이 겹치면 둘이 같이 있을 수 있다) */

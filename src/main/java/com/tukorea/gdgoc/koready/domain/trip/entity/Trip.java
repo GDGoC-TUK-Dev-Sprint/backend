@@ -150,13 +150,12 @@ public class Trip {
 	}
 
 	/**
-	 * 조건을 모두 바꾼다 (조건 다시 저장). 확정한 여행은 바꿀 수 없다 ({@code 409 TRIP_CONFIRMED}).
+	 * 조건을 모두 바꾼다 (조건 다시 저장). 확정한 여행도 바꿀 수 있다.
 	 * 기간이나 숙소가 바뀌면 만든 동선이 맞지 않으므로, 동선을 만들 때 생긴 제목도 지운다.
 	 *
 	 * @return 기간이나 숙소가 바뀌어 동선(일자)을 지워야 하면 true. 일자는 부르는 쪽이 지운다
 	 */
 	public boolean changeConditions(TripConditions conditions) {
-		requireEditable();
 		boolean routeOutdated = !startDate.equals(conditions.startDate()) || !endDate.equals(conditions.endDate())
 				|| !isSameStay(conditions.stay());
 		apply(conditions);
@@ -167,9 +166,8 @@ public class Trip {
 		return routeOutdated;
 	}
 
-	/** 동선을 만들 때 생기는 여행 제목. 확정한 여행은 바꿀 수 없다 ({@code 409 TRIP_CONFIRMED}) */
+	/** 동선을 만들 때 생기는 여행 제목 */
 	public void changeTitle(String titleKo, String titleEn) {
-		requireEditable();
 		this.titleKo = titleKo;
 		this.titleEn = titleEn;
 	}
@@ -184,16 +182,9 @@ public class Trip {
 		return (int) ChronoUnit.DAYS.between(startDate, endDate) + 1;
 	}
 
-	/** 확정한 여행은 편집할 수 없다 */
+	/** 아직 확정하지 않았는지(DRAFT). 확정 여부 판별과 응답의 editable에 쓴다. 확정한 여행도 조건·동선은 고칠 수 있다 */
 	public boolean isEditable() {
 		return status == TripStatus.DRAFT;
-	}
-
-	/** 편집할 수 있는 여행인지 확인한다. 확정한 여행이면 {@code 409 TRIP_CONFIRMED} (동선 만들기·순서 변경·장소 삭제도 쓴다) */
-	public void requireEditable() {
-		if (!isEditable()) {
-			throw new ApiException(ErrorCode.TRIP_CONFIRMED);
-		}
 	}
 
 	/** 고른 카테고리. 컬렉션을 직접 바꾸지 않게 읽기 전용으로 준다 (바꾸기는 {@link #changeConditions}) */
@@ -263,9 +254,11 @@ public class Trip {
 		return area == null ? null : area.name();
 	}
 
-	// [expense] 추가: 여행 확정 (확정한 여행은 편집할 수 없다)
+	// [expense] 추가: 여행 확정. 이미 확정한 여행은 다시 확정할 수 없다
 	public void confirm(Instant now) {
-		requireEditable();
+		if (!isEditable()) {
+			throw new ApiException(ErrorCode.TRIP_CONFIRMED);
+		}
 		status = TripStatus.CONFIRMED;
 		confirmedAt = now;
 	}

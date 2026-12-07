@@ -299,10 +299,10 @@ class TripDayTest {
 		}
 
 		@Test
-		void confirmedTripCannotBeEdited() {
+		void confirmedTripCanBeEdited() {
 			confirm();
 
-			assertError(reorder(tripId, 1, itemC, itemA, itemB), HttpStatus.CONFLICT, "TRIP_CONFIRMED");
+			assertThat(reorder(tripId, 1, itemC, itemA, itemB)).hasStatusOk();
 		}
 
 		@Test
@@ -384,10 +384,10 @@ class TripDayTest {
 		}
 
 		@Test
-		void confirmedTripCannotBeEdited() {
+		void confirmedTripCanBeEdited() {
 			confirm();
 
-			assertError(delete(tripId, itemA), HttpStatus.CONFLICT, "TRIP_CONFIRMED");
+			assertThat(delete(tripId, itemA)).hasStatusOk();
 		}
 
 		@Test
