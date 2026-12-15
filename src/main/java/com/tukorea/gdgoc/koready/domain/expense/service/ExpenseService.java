@@ -213,8 +213,8 @@ public class ExpenseService {
 		}
 		if (estimate.sources().containsValue(CostEstimate.Source.MEAL_PRICE)) {
 			result.add(new CostEstimateResponse.Limitation("MEAL_PRICE_ASSUMED", language.pick(
-					"식비는 식사 일정 수에 1끼 단가를 가정해 곱한 값이에요. 카페·간이음식은 식비에 넣지 않았어요.",
-					"Food is the number of planned meals times an assumed price per meal. Cafes and snack places are not counted.")));
+					"식비는 하루 두 끼(식사 일정이 더 많으면 그 수)에 1끼 단가를 가정해 곱한 값이에요. 카페·간이음식은 식비에 넣지 않았어요.",
+					"Food is two meals a day (or more if planned) times an assumed price per meal. Cafes and snack places are not counted.")));
 		}
 		if (estimate.sources().containsValue(CostEstimate.Source.NO_DATA)) {
 			result.add(new CostEstimateResponse.Limitation("NO_CARD_STATS", language.pick(
