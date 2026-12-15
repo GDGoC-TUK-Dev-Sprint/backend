@@ -96,6 +96,14 @@ public record OpeningHours(HoursType type, List<Row> rows, LocalDate eventStart,
 				.orElse(null);
 	}
 
+	/** from~to(분)를 덮는 영업 구간이 모두 그사이 휴게(준비)시간에 걸리는지 (식사 자리) */
+	public boolean overlapsBreak(LocalDate date, int from, int to) {
+		return restricted() && applicable(date).stream()
+				.filter(row -> covers(row, from, to))
+				.allMatch(row -> row.breakStart() != null && row.breakEnd() != null
+						&& from < minutes(row.breakEnd()) && minutes(row.breakStart()) < to);
+	}
+
 	/** from~to 사이에 그날 여는 시간(분). 영업시간이 빠듯한 장소를 고를 때 쓴다. 제약이 없으면 from~to 전체다 */
 	public int openMinutesBetween(LocalDate date, int from, int to) {
 		if (!opensOn(date)) {

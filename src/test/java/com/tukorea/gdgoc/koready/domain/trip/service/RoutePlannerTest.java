@@ -7,6 +7,7 @@ import com.tukorea.gdgoc.koready.domain.place.entity.HoursType;
 import com.tukorea.gdgoc.koready.domain.place.service.OpeningHours;
 import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
 import com.tukorea.gdgoc.koready.domain.trip.dto.UnscheduledReason;
+import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -18,7 +19,8 @@ import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 /**
- * 동선 만들기 계산 (DB 없음). 숙소는 명동, 하루는 09:00~21:00, 하루 최대 6곳이다.
+ * 동선 만들기 계산 (DB 없음). 숙소는 명동, 하루는 09:00~21:00, 하루 최대 6곳(자동으로는 5곳까지)이고,
+ * 점심은 11:30~13:30, 저녁은 17:30~19:30에 시작한다. 추천 장소·음식점을 주지 않은 테스트는 담은 장소만 본다.
  * 위도 0.001 ≈ 110m라 0.002는 걸어서 가는 거리, 0.05(5.5km)는 다른 동네다.
  */
 class RoutePlannerTest {
@@ -31,9 +33,11 @@ class RoutePlannerTest {
 	private static final List<LocalDate> ONE_DAY = THREE_DAYS.subList(0, 1);
 
 	private final RouteProperties properties = new RouteProperties(LocalTime.of(9, 0), LocalTime.of(21, 0), 1000, 1.3,
-			67, 333, 10);
-	private final RoutePlanner planner = new RoutePlanner(new EstimatedLegRouter(properties), properties,
-			new CandidateProperties(3000, 1000, 3, 5, 6));
+			67, 333, 10, LocalTime.of(11, 30), LocalTime.of(13, 30), LocalTime.of(17, 30), LocalTime.of(19, 30), 60, 1000);
+	private final CandidateProperties candidateProperties = new CandidateProperties(3000, 1000, 3, 5, 6);
+	private final DayTimeline timeline = new DayTimeline(new EstimatedLegRouter(properties), properties);
+	private final RoutePlanner planner = new RoutePlanner(timeline,
+			new DayFiller(timeline, properties, candidateProperties), properties, candidateProperties);
 
 	private long nextId = 1;
 
@@ -43,7 +47,7 @@ class RoutePlannerTest {
 				stop(0.05, 0.0), stop(0.051, 0.002), stop(-0.04, 0.01), stop(-0.041, 0.012), stop(0.002, 0.03),
 				stop(0.0, 0.031), stop(0.01, -0.02), stop(0.012, -0.021), stop(0.003, 0.0));
 
-		assertThat(planner.plan(STAY, THREE_DAYS, stops)).isEqualTo(planner.plan(STAY, THREE_DAYS, stops));
+		assertThat(plan(THREE_DAYS, stops)).isEqualTo(plan(THREE_DAYS, stops));
 	}
 
 	@Test
@@ -51,7 +55,7 @@ class RoutePlannerTest {
 		List<RoutePlanner.Stop> north = List.of(stop(0.05, 0.0), stop(0.051, 0.001), stop(0.052, -0.001));
 		List<RoutePlanner.Stop> south = List.of(stop(-0.05, 0.0), stop(-0.051, 0.001), stop(-0.052, -0.001));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, TWO_DAYS, concat(north, south));
+		RoutePlanner.Plan plan = plan(TWO_DAYS, concat(north, south));
 
 		assertThat(Set.of(ids(plan, 0), ids(plan, 1))).containsExactlyInAnyOrder(idSet(north), idSet(south));
 		assertThat(plan.unscheduled()).isEmpty();
@@ -61,7 +65,7 @@ class RoutePlannerTest {
 	void noDayGoesOverMaxPerDay() {
 		List<RoutePlanner.Stop> stops = IntStream.range(0, 12).mapToObj(i -> stop(0.003 + i * 0.0002, 0.0)).toList();
 
-		RoutePlanner.Plan plan = planner.plan(STAY, TWO_DAYS, stops);
+		RoutePlanner.Plan plan = plan(TWO_DAYS, stops);
 
 		assertThat(plan.days()).allSatisfy(day -> assertThat(day).hasSize(6));
 		assertThat(plan.unscheduled()).isEmpty();
@@ -75,35 +79,120 @@ class RoutePlannerTest {
 		IntStream.range(0, 4).forEach(i -> stops.add(stop(0.02 + i * 0.0005, 0.0)));
 		IntStream.range(0, 4).forEach(i -> stops.add(stop(-0.02 - i * 0.0005, 0.0)));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, THREE_DAYS, stops);
+		RoutePlanner.Plan plan = plan(THREE_DAYS, stops);
 
 		assertThat(plan.days()).allSatisfy(day -> assertThat(day).hasSizeGreaterThanOrEqualTo(2));
 		assertThat(plan.unscheduled()).isEmpty();
 	}
 
 	@Test
-	void filledPlaceGivesWayToSelectedPlaceAndIsNotReported() {
-		// 같은 시간에만 여는 두 곳 중 하나만 들어간다. 자동으로 채운 Q가 앞에 있어도 담은 P를 남긴다
-		RoutePlanner.Stop q = filled(0.002, 0.0, 60, everyDay(LocalTime.of(9, 0), LocalTime.of(10, 30)));
-		RoutePlanner.Stop p = stop(0.0025, 0.0, 60, everyDay(LocalTime.of(9, 0), LocalTime.of(10, 30)));
+	void everyDayGetsLunchAndDinnerInMealTime() {
+		List<RoutePlanner.Stop> restaurants = IntStream.range(0, 8).mapToObj(i -> restaurant(0.001 * i, 0.0)).toList();
 
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, List.of(q, p));
+		RoutePlanner.Plan plan = plan(THREE_DAYS, List.of(stop(0.002, 0.0)), List.of(), restaurants);
 
-		assertThat(ids(plan, 0)).containsExactly(p.placeId());
-		assertThat(plan.unscheduled()).isEmpty();
+		assertThat(plan.days()).allSatisfy(day -> {
+			assertThat(mealStart(day, MealType.LUNCH)).isBetween(11 * 60 + 30, 13 * 60 + 30);
+			assertThat(mealStart(day, MealType.DINNER)).isBetween(17 * 60 + 30, 19 * 60 + 30);
+		});
+		assertThat(plan.days().stream().flatMap(List::stream).map(visit -> visit.stop().placeId())).doesNotHaveDuplicates();
 	}
 
 	@Test
-	void filledPlaceStaysWhenTheSelectedPlaceIsTheCause() {
-		// 담은 N은 22:00에 열어 하루 끝(21:00) 전에 못 간다. 채운 장소를 빼도 안 되니 N만 빠지고 채운 장소는 남는다
-		RoutePlanner.Stop night = stop(0.002, 0.0, 60, everyDay(LocalTime.of(22, 0), LocalTime.of(23, 59)));
-		RoutePlanner.Stop fillA = filled(0.003, 0.0, 60, OpeningHours.UNRESTRICTED);
-		RoutePlanner.Stop fillB = filled(0.004, 0.0, 60, OpeningHours.UNRESTRICTED);
+	void spareTimeIsFilledByStayLengthNotByCount() {
+		List<RoutePlanner.Stop> shortStays = IntStream.range(0, 10).mapToObj(i -> stop(0.001 * i, 0.001, 60,
+				OpeningHours.UNRESTRICTED)).toList();
+		List<RoutePlanner.Stop> longStays = IntStream.range(0, 10).mapToObj(i -> stop(0.001 * i, 0.001, 150,
+				OpeningHours.UNRESTRICTED)).toList();
+		List<RoutePlanner.Stop> restaurants = List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, List.of(night, fillA, fillB));
+		RoutePlanner.Plan shortDay = plan(ONE_DAY, List.of(), shortStays, restaurants);
+		RoutePlanner.Plan longDay = plan(ONE_DAY, List.of(), longStays, restaurants);
 
-		assertThat(ids(plan, 0)).containsExactlyInAnyOrder(fillA.placeId(), fillB.placeId());
-		assertThat(plan.unscheduled()).containsOnlyKeys(night.placeId());
+		assertThat(sights(shortDay, 0)).hasSize(5);
+		assertThat(sights(longDay, 0)).hasSizeLessThan(5).isNotEmpty();
+	}
+
+	@Test
+	void bothMorningAndAfternoonAreFilledButNotAfterDinner() {
+		List<RoutePlanner.Stop> recommended = IntStream.range(0, 10).mapToObj(i -> stop(0.001 * i, 0.001)).toList();
+
+		List<RoutePlanner.Visit> day = plan(ONE_DAY, List.of(), recommended,
+				List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0))).days().getFirst();
+
+		int lunch = mealStart(day, MealType.LUNCH);
+		assertThat(day).filteredOn(visit -> visit.meal() == null && visit.arrive() < lunch).isNotEmpty();
+		assertThat(day).filteredOn(visit -> visit.meal() == null && visit.arrive() > lunch).isNotEmpty();
+		assertThat(day.getLast().meal()).isEqualTo(MealType.DINNER);
+	}
+
+	@Test
+	void popularPlaceIsFilledBeforeCloserPlace() {
+		RoutePlanner.Stop popular = new RoutePlanner.Stop(nextId++, at(0.01, 0.0), 180, OpeningHours.UNRESTRICTED,
+				RoutePlanner.Kind.SIGHT, 3);
+		RoutePlanner.Stop near = stop(0.001, 0.0, 180, OpeningHours.UNRESTRICTED);
+
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(stop(0.002, 0.0, 180, OpeningHours.UNRESTRICTED)),
+				List.of(near, popular), List.of());
+
+		assertThat(ids(plan, 0)).contains(popular.placeId()).doesNotContain(near.placeId());
+	}
+
+	@Test
+	void onlyOneCafeADayIsFilled() {
+		List<RoutePlanner.Stop> cafes = IntStream.range(0, 5).mapToObj(i -> new RoutePlanner.Stop(nextId++,
+				at(0.001 * i, 0.0), 30, OpeningHours.UNRESTRICTED, RoutePlanner.Kind.CAFE, 0)).toList();
+
+		assertThat(sights(plan(ONE_DAY, List.of(), cafes, List.of()), 0)).hasSize(1);
+	}
+
+	@Test
+	void selectedRestaurantTakesTheMealSlotFirst() {
+		RoutePlanner.Stop selected = restaurant(0.003, 0.0);
+
+		List<RoutePlanner.Visit> day = plan(ONE_DAY, List.of(stop(0.002, 0.0), selected), List.of(),
+				List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0))).days().getFirst();
+
+		assertThat(day).filteredOn(visit -> visit.stop().equals(selected)).singleElement()
+				.satisfies(visit -> assertThat(visit.meal()).isNotNull());
+		assertThat(day).filteredOn(visit -> visit.meal() != null).hasSize(2);
+	}
+
+	@Test
+	void thirdSelectedRestaurantOfADayTripIsStillVisited() {
+		List<RoutePlanner.Stop> selected = List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0), restaurant(0.003, 0.0));
+
+		RoutePlanner.Plan plan = plan(ONE_DAY, selected);
+
+		assertThat(ids(plan, 0)).isEqualTo(idSet(selected));
+		assertThat(plan.days().getFirst()).filteredOn(visit -> visit.meal() != null).hasSize(2);
+	}
+
+	@Test
+	void restaurantOnBreakOrTooFarIsNotSeated() {
+		List<OpeningHours.Row> rows = IntStream.rangeClosed(1, 7).mapToObj(day -> new OpeningHours.Row(day, null, null,
+				LocalTime.of(9, 0), LocalTime.of(22, 0), null, LocalTime.of(11, 0), LocalTime.of(20, 0))).toList();
+		RoutePlanner.Stop onBreak = new RoutePlanner.Stop(nextId++, at(0.001, 0.0), 60,
+				new OpeningHours(HoursType.STRUCTURED, rows, null, null), RoutePlanner.Kind.RESTAURANT, 5);
+		RoutePlanner.Stop far = restaurant(0.02, 0.0);
+
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(stop(0.002, 0.0)), List.of(), List.of(onBreak, far));
+
+		assertThat(plan.days().getFirst()).filteredOn(visit -> visit.meal() != null).isEmpty();
+	}
+
+	@Test
+	void selectedPlaceIsKeptEvenWhenItLeavesNoTimeForDinner() {
+		// 17:00~20:30에만 열고 210분 머문다. 저녁(17:30~19:30 시작)과 겹치지만 담은 장소를 남긴다
+		RoutePlanner.Stop show = stop(0.002, 0.0, 210, everyDay(LocalTime.of(17, 0), LocalTime.of(20, 30)));
+
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(show), List.of(),
+				List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0)));
+
+		assertThat(plan.unscheduled()).isEmpty();
+		assertThat(ids(plan, 0)).contains(show.placeId());
+		assertThat(plan.days().getFirst()).extracting(RoutePlanner.Visit::meal).containsOnlyOnce(MealType.LUNCH)
+				.doesNotContain(MealType.DINNER);
 	}
 
 	@Test
@@ -114,7 +203,7 @@ class RoutePlannerTest {
 		RoutePlanner.Stop closedWednesday = stop(-0.05, 0.0, closedOn(3));
 		List<RoutePlanner.Stop> south = List.of(closedWednesday, stop(-0.051, 0.001));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, TWO_DAYS, concat(north, south));
+		RoutePlanner.Plan plan = plan(TWO_DAYS, concat(north, south));
 
 		assertThat(ids(plan, 0)).isEqualTo(idSet(south));
 		assertThat(ids(plan, 1)).isEqualTo(idSet(north));
@@ -127,7 +216,7 @@ class RoutePlannerTest {
 				stop(0.052, 0.0));
 		List<RoutePlanner.Stop> south = List.of(stop(-0.05, 0.0), stop(-0.051, 0.001));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, TWO_DAYS, concat(north, south));
+		RoutePlanner.Plan plan = plan(TWO_DAYS, concat(north, south));
 
 		assertEveryVisitIsOpen(plan, TWO_DAYS);
 		assertThat(plan.unscheduled()).isEmpty();
@@ -137,7 +226,7 @@ class RoutePlannerTest {
 	void waitsUntilOpeningTime() {
 		RoutePlanner.Stop opensAtTen = stop(0.002, 0.0, everyDay(LocalTime.of(10, 0), LocalTime.of(18, 0)));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, List.of(opensAtTen));
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(opensAtTen));
 
 		assertThat(plan.days().getFirst().getFirst().arrive()).isEqualTo(10 * 60);
 	}
@@ -150,7 +239,7 @@ class RoutePlannerTest {
 		List<RoutePlanner.Stop> north = List.of(p, q, stop(0.005, 0.0));
 		List<RoutePlanner.Stop> south = List.of(stop(-0.05, 0.0), stop(-0.051, 0.0));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, TWO_DAYS, concat(north, south));
+		RoutePlanner.Plan plan = plan(TWO_DAYS, concat(north, south));
 
 		assertThat(plan.unscheduled()).isEmpty();
 		assertThat(dayOf(plan, p)).isNotEqualTo(dayOf(plan, q));
@@ -162,7 +251,7 @@ class RoutePlannerTest {
 		RoutePlanner.Stop p = stop(0.002, 0.0, 60, everyDay(LocalTime.of(9, 0), LocalTime.of(10, 30)));
 		RoutePlanner.Stop q = stop(0.0025, 0.0, 60, everyDay(LocalTime.of(9, 0), LocalTime.of(10, 30)));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, List.of(p, q));
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(p, q));
 
 		assertThat(plan.days().getFirst()).hasSize(1);
 		assertThat(plan.unscheduled()).hasSize(1).containsValue(UnscheduledReason.NOT_ENOUGH_TIME);
@@ -174,7 +263,7 @@ class RoutePlannerTest {
 		List<RoutePlanner.Stop> stops = IntStream.range(0, 6).mapToObj(i -> stop(0.002 + i * 0.0005, 0.0, 150,
 				OpeningHours.UNRESTRICTED)).toList();
 
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, stops);
+		RoutePlanner.Plan plan = plan(ONE_DAY, stops);
 
 		List<RoutePlanner.Visit> day = plan.days().getFirst();
 		assertThat(day).hasSizeLessThan(6);
@@ -191,7 +280,7 @@ class RoutePlannerTest {
 		RoutePlanner.Stop afterTrip = stop(0.003, 0.0, 60, new OpeningHours(HoursType.ALWAYS_OPEN, List.of(),
 				LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 3)));
 
-		RoutePlanner.Plan plan = planner.plan(STAY, THREE_DAYS, List.of(sundayOnly, afterTrip));
+		RoutePlanner.Plan plan = plan(THREE_DAYS, List.of(sundayOnly, afterTrip));
 
 		assertThat(plan.unscheduled()).containsEntry(sundayOnly.placeId(), UnscheduledReason.CLOSED_DURING_TRIP)
 				.containsEntry(afterTrip.placeId(), UnscheduledReason.CLOSED_DURING_TRIP);
@@ -204,14 +293,14 @@ class RoutePlannerTest {
 				LocalDate.of(2026, 11, 12), LocalDate.of(2026, 11, 20)));
 		List<RoutePlanner.Stop> stops = List.of(stop(0.05, 0.0), stop(-0.05, 0.0), festival);
 
-		RoutePlanner.Plan plan = planner.plan(STAY, THREE_DAYS, stops);
+		RoutePlanner.Plan plan = plan(THREE_DAYS, stops);
 
 		assertThat(dayOf(plan, festival)).isEqualTo(2);
 	}
 
 	@Test
 	void everyDayIsInThePlanEvenWithoutPlaces() {
-		RoutePlanner.Plan plan = planner.plan(STAY, THREE_DAYS, List.of(stop(0.002, 0.0)));
+		RoutePlanner.Plan plan = plan(THREE_DAYS, List.of(stop(0.002, 0.0)));
 
 		assertThat(plan.days()).hasSize(3);
 		assertThat(plan.days().stream().mapToInt(List::size).sum()).isEqualTo(1);
@@ -219,7 +308,7 @@ class RoutePlannerTest {
 
 	@Test
 	void timesAreChainedWithinTheDay() {
-		RoutePlanner.Plan plan = planner.plan(STAY, ONE_DAY, List.of(stop(0.002, 0.0), stop(0.004, 0.0),
+		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(stop(0.002, 0.0), stop(0.004, 0.0),
 				stop(0.03, 0.0)));
 
 		List<RoutePlanner.Visit> day = plan.days().getFirst();
@@ -229,6 +318,17 @@ class RoutePlannerTest {
 		}
 		assertThat(day).allSatisfy(visit -> assertThat(visit.depart() - visit.arrive())
 				.isEqualTo(visit.stop().stayMinutes()));
+	}
+
+	// --- 부르기
+
+	private RoutePlanner.Plan plan(List<LocalDate> dates, List<RoutePlanner.Stop> selected) {
+		return plan(dates, selected, List.of(), List.of());
+	}
+
+	private RoutePlanner.Plan plan(List<LocalDate> dates, List<RoutePlanner.Stop> selected,
+			List<RoutePlanner.Stop> recommended, List<RoutePlanner.Stop> restaurants) {
+		return planner.plan(STAY, dates, selected, recommended, points -> restaurants);
 	}
 
 	// --- 만들기
@@ -242,12 +342,16 @@ class RoutePlannerTest {
 	}
 
 	private RoutePlanner.Stop stop(double dLat, double dLng, int stayMinutes, OpeningHours hours) {
-		return new RoutePlanner.Stop(nextId++, new LatLng(STAY.lat() + dLat, STAY.lng() + dLng), stayMinutes, hours, false);
+		return new RoutePlanner.Stop(nextId++, at(dLat, dLng), stayMinutes, hours, RoutePlanner.Kind.SIGHT, 0);
 	}
 
-	/** 추천순으로 자동으로 채운 장소 */
-	private RoutePlanner.Stop filled(double dLat, double dLng, int stayMinutes, OpeningHours hours) {
-		return new RoutePlanner.Stop(nextId++, new LatLng(STAY.lat() + dLat, STAY.lng() + dLng), stayMinutes, hours, true);
+	private RoutePlanner.Stop restaurant(double dLat, double dLng) {
+		return new RoutePlanner.Stop(nextId++, at(dLat, dLng), 60, OpeningHours.UNRESTRICTED,
+				RoutePlanner.Kind.RESTAURANT, 0);
+	}
+
+	private static LatLng at(double dLat, double dLng) {
+		return new LatLng(STAY.lat() + dLat, STAY.lng() + dLng);
 	}
 
 	/** 09:00~18:00에 열고 그 요일(1 월 … 7 일)만 쉰다 */
@@ -275,6 +379,14 @@ class RoutePlannerTest {
 	}
 
 	// --- 읽기
+
+	private static int mealStart(List<RoutePlanner.Visit> day, MealType meal) {
+		return day.stream().filter(visit -> visit.meal() == meal).findFirst().orElseThrow().arrive();
+	}
+
+	private static List<RoutePlanner.Visit> sights(RoutePlanner.Plan plan, int day) {
+		return plan.days().get(day).stream().filter(visit -> visit.meal() == null).toList();
+	}
 
 	private static Set<Long> ids(RoutePlanner.Plan plan, int day) {
 		return plan.days().get(day).stream().map(visit -> visit.stop().placeId()).collect(Collectors.toSet());

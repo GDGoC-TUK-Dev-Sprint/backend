@@ -7,7 +7,7 @@ package com.tukorea.gdgoc.koready.domain.trip.entity;
 public enum TripItemOrigin {
 	/** 장소 선택에서 담음 */
 	SELECTED,
-	/** 담은 장소가 권장 최소보다 적어 동선 만들기가 추천순으로 채움 */
+	/** 식사 전에 남는 시간을 동선 만들기가 추천 장소로 채움 */
 	AUTO_FILL,
 	/** 식사 자리 자동 */
 	MEAL

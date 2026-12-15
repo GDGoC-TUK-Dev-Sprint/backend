@@ -1,5 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.trip.config;
 
+import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -17,6 +18,12 @@ import org.springframework.validation.annotation.Validated;
  * @param walkMetersPerMinute 도보 속도
  * @param transitMetersPerMinute 대중교통 속도 (타고 있는 동안)
  * @param transitWaitMinutes 대중교통 대기·환승·역까지 걷는 시간
+ * @param lunchStart 점심을 시작할 수 있는 가장 이른 시각
+ * @param lunchLatestStart 동선 만들기에서 점심을 시작할 수 있는 가장 늦은 시각
+ * @param dinnerStart 저녁을 시작할 수 있는 가장 이른 시각
+ * @param dinnerLatestStart 동선 만들기에서 저녁을 시작할 수 있는 가장 늦은 시각
+ * @param mealMinutes 음식점을 정하기 전 식사 자리에 잡아 두는 시간
+ * @param mealMaxDistanceM 식사 자리 음식점을 찾는, 앞뒤 장소에서의 직선거리(m)
  */
 @Validated
 @ConfigurationProperties("koready.route")
@@ -27,5 +34,19 @@ public record RouteProperties(
 		@DecimalMin("1.0") double detourFactor,
 		@DecimalMin("1.0") double walkMetersPerMinute,
 		@DecimalMin("1.0") double transitMetersPerMinute,
-		@Min(0) int transitWaitMinutes) {
+		@Min(0) int transitWaitMinutes,
+		@NotNull LocalTime lunchStart,
+		@NotNull LocalTime lunchLatestStart,
+		@NotNull LocalTime dinnerStart,
+		@NotNull LocalTime dinnerLatestStart,
+		@Min(1) int mealMinutes,
+		@Min(1) int mealMaxDistanceM) {
+
+	public LocalTime mealStart(MealType meal) {
+		return meal == MealType.LUNCH ? lunchStart : dinnerStart;
+	}
+
+	public LocalTime mealLatestStart(MealType meal) {
+		return meal == MealType.LUNCH ? lunchLatestStart : dinnerLatestStart;
+	}
 }

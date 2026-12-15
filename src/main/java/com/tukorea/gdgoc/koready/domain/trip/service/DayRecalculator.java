@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
  * 일자 하나의 이동 구간과 도착·출발 시각을 계산한다 (동선 만들기·순서 변경·장소 삭제).
  * 숙소 출발 → 구간 이동시간 → 도착 → 체류 → 출발 → … → 숙소 도착 순서로 이어 붙인다.
  * 여는 시각 전에 도착하면 여는 시각까지 기다린다 (도착 시각 = 여는 시각, {@link OpeningHours#earliestStart}).
+ * 식사 자리는 식사 시간대가 되기 전에 시작하지 않는다.
  * 구간은 {@link LegRouter#routeAll}로 한 번에 받고, 지우기 전 구간 중 양 끝 장소가 같은 구간은 경로 API 값을 다시 쓴다
  * (동선 다시 만들기·순서 변경·장소 삭제. 경로 API는 출발 시각을 받지 않아 같은 장소 쌍이면 값이 같다).
  */
@@ -125,7 +126,11 @@ class DayRecalculator {
 		for (TripItem item : items) {
 			LegRoute route = routed.get(new Segment(placeId(previous), placeId(item)));
 			day.addLeg(newLeg(day, legSeq++, previous, item, route));
-			int arrive = waitForOpening(day.getTripDate(), cursor + route.durationMinutes(), item,
+			int reach = cursor + route.durationMinutes();
+			if (item.getMealType() != null) {
+				reach = Math.max(reach, OpeningHours.minutes(properties.mealStart(item.getMealType())));
+			}
+			int arrive = waitForOpening(day.getTripDate(), reach, item,
 					hoursByPlace.getOrDefault(item.getPlace().getId(), OpeningHours.UNRESTRICTED));
 			int depart = arrive + item.getStayMinutes();
 			item.schedule(clock(arrive), clock(depart));

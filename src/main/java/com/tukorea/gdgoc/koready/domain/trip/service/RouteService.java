@@ -5,6 +5,7 @@ import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceOpeningHourRepository;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceRepository;
 import com.tukorea.gdgoc.koready.domain.place.service.OpeningHours;
+import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
 import com.tukorea.gdgoc.koready.domain.trip.dto.RouteResponse;
 import com.tukorea.gdgoc.koready.domain.trip.dto.UnscheduledReason;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
@@ -20,6 +21,8 @@ import com.tukorea.gdgoc.koready.global.exception.FieldErrors;
 import com.tukorea.gdgoc.koready.global.web.Language;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -32,12 +35,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 동선 만들기. 담은 장소를 검사하고 일자 배정·방문 순서를 계산해({@link RoutePlanner}) 일자·일정 항목·이동 구간을 저장한다.
- * 담은 장소가 권장 최소(일수 × 하루 권장 최소)보다 적으면 추천순으로 채운다 ({@code AUTO_FILL}).
+ * 날마다 점심·저녁 음식점을 넣고({@code MEAL}, 담은 음식점 먼저), 식사 전에 남는 시간은 추천 장소로 채운다 ({@code AUTO_FILL}).
  * 동선이 이미 있으면 지우고 새로 만든다 (일자별 일정에서 바꾼 순서도 초기화된다. 같은 장소 쌍의 ODsay 구간은 다시 부르지 않는다).
  */
 @Service
 @RequiredArgsConstructor
 public class RouteService {
+
+	/** 남는 시간에 채울 후보로 읽는 추천 장소 수 = 하루 권장 최대의 몇 배 (쉬거나 멀어서 못 넣는 곳, 음식점을 뺄 여유) */
+	private static final int RECOMMENDED_POOL_FACTOR = 4;
+	private static final Set<String> RESTAURANT_CLASS2_CODES = Set.of("FD01", "FD02", "FD03");
+	private static final String FOOD_CLASS1_CODE = "FD";
 
 	private final TripService tripService;
 	private final TripRepository trips;
@@ -48,12 +56,13 @@ public class RouteService {
 	private final RoutePlanner planner;
 	private final DayRecalculator recalculator;
 	private final CandidateProperties candidateProperties;
+	private final RouteProperties properties;
 
 	/**
 	 * 동선을 만든다. 조건 다시 저장·확정과 겹치지 않게 사용자 행을 먼저 잠근다 (겹치면 바뀐 기간으로 지운 동선을 옛 기간으로
 	 * 다시 만들거나 확정한 여행을 고칠 수 있다). 오류는 여행 없음(404) → 중복(400) → 장소 수(400) → 후보 범위(400) 순서로 본다.
 	 * 일자는 여행 일수만큼 만들고(장소가 없는 날 포함), 넣지 못한 담은 장소는 저장하지 않고 이유와 함께 돌려준다
-	 * (자동으로 채운 장소는 못 넣어도 알리지 않는다).
+	 * (자동으로 넣는 장소·음식점은 못 넣어도 알리지 않는다).
 	 */
 	@Transactional
 	public RouteResponse create(Long userId, Long tripId, List<Long> placeIds, Language language,
@@ -62,25 +71,22 @@ public class RouteService {
 		Trip trip = tripService.findMyTrip(userId, tripId);
 		validate(trip, placeIds);
 
-		int fillCount = trip.getDays() * candidateProperties.recommendedMinPerDay() - placeIds.size();
-		List<Long> fillCandidates = fillCandidates(trip, placeIds, fillCount);
-		List<Long> allIds = new ArrayList<>(placeIds);
-		allIds.addAll(fillCandidates);
-		Map<Long, Place> placesById = places.findAllById(allIds).stream()
-				.collect(Collectors.toMap(Place::getId, Function.identity()));
-		Map<Long, OpeningHours> hoursByPlace = OpeningHours.byPlace(placesById.values(), openingHours);
+		Map<Long, Place> placesById = new HashMap<>();
+		Map<Long, OpeningHours> hoursByPlace = new HashMap<>();
 		LatLng stay = LatLng.from(trip.getStayLocation());
 		List<LocalDate> dates = trip.getStartDate().datesUntil(trip.getEndDate().plusDays(1)).toList();
-
-		List<RoutePlanner.Stop> stops = new ArrayList<>();
-		placeIds.forEach(id -> stops.add(stop(placesById.get(id), hoursByPlace, false)));
-		// 여행 기간 내내 쉬는 추천 장소는 건너뛰고 다음 순위로 채운다
-		fillCandidates.stream()
-				.map(placesById::get)
-				.filter(place -> dates.stream().anyMatch(hoursByPlace.get(place.getId())::opensOn))
-				.limit(Math.max(fillCount, 0))
-				.forEach(place -> stops.add(stop(place, hoursByPlace, true)));
-		RoutePlanner.Plan plan = planner.plan(stay, dates, stops);
+		Set<Long> chosen = new HashSet<>(placeIds);
+		int poolSize = trip.getDays() * candidateProperties.recommendedMaxPerDay() * RECOMMENDED_POOL_FACTOR;
+		List<Long> recommendedIds = recommendedPlaces.topPlaceIds(trip, placeIds.size() + poolSize).stream()
+				.filter(id -> !chosen.contains(id))
+				.toList();
+		List<RoutePlanner.Stop> selected = stops(inOrder(placeIds), placesById, hoursByPlace);
+		List<RoutePlanner.Stop> recommended = stops(inOrder(recommendedIds), placesById, hoursByPlace).stream()
+				.filter(stop -> stop.kind() != RoutePlanner.Kind.RESTAURANT)
+				.toList();
+		RoutePlanner.Plan plan = planner.plan(stay, dates, selected, recommended,
+				points -> stops(places.findRestaurantsNear(multiPoint(points), properties.mealMaxDistanceM()), placesById,
+						hoursByPlace));
 
 		// 다시 만들면 지울 동선의 ODsay 구간 중 같은 장소 쌍은 다시 부르지 않는다 (숙소를 바꾸면 동선이 지워져 숙소는 같다)
 		Map<DayRecalculator.Segment, LegRoute> routed = DayRecalculator.routedLegs(trips.findRoutedLegs(trip.getId()));
@@ -89,8 +95,9 @@ public class RouteService {
 		for (int i = 0; i < dates.size(); i++) {
 			TripDay day = TripDay.create(trip, i + 1, dates.get(i));
 			for (RoutePlanner.Visit visit : plan.days().get(i)) {
-				day.addItem(placesById.get(visit.stop().placeId()),
-						visit.stop().filled() ? TripItemOrigin.AUTO_FILL : TripItemOrigin.SELECTED, null);
+				TripItemOrigin origin = chosen.contains(visit.stop().placeId()) ? TripItemOrigin.SELECTED
+						: visit.meal() != null ? TripItemOrigin.MEAL : TripItemOrigin.AUTO_FILL;
+				day.addItem(placesById.get(visit.stop().placeId()), origin, visit.meal());
 			}
 			newDays.add(day);
 		}
@@ -132,23 +139,35 @@ public class RouteService {
 		}
 	}
 
-	/**
-	 * 채울 후보: 추천 목록 앞에서 담은 장소를 뺀 장소 ID (추천순). 여행 기간 내내 쉬는 곳을 건너뛸 여유로 채울 수의 두 배를 읽는다.
-	 * 채울 수가 없으면 빈 목록이다.
-	 */
-	private List<Long> fillCandidates(Trip trip, List<Long> placeIds, int fillCount) {
-		if (fillCount <= 0) {
-			return List.of();
-		}
-		Set<Long> chosen = new HashSet<>(placeIds);
-		return recommendedPlaces.topPlaceIds(trip, placeIds.size() + fillCount * 2).stream()
-				.filter(id -> !chosen.contains(id))
+	/** 장소를 받은 ID 순서대로 읽는다 */
+	private List<Place> inOrder(List<Long> ids) {
+		Map<Long, Place> found = places.findAllById(ids).stream()
+				.collect(Collectors.toMap(Place::getId, Function.identity()));
+		return ids.stream().map(found::get).toList();
+	}
+
+	/** 장소를 동선 계산에 넣을 모양으로 바꾼다. 장소와 운영시간은 일정을 저장할 때 쓰게 모아 둔다 */
+	private List<RoutePlanner.Stop> stops(Collection<Place> found, Map<Long, Place> placesById,
+			Map<Long, OpeningHours> hoursByPlace) {
+		found.forEach(place -> placesById.put(place.getId(), place));
+		hoursByPlace.putAll(OpeningHours.byPlace(found, openingHours));
+		return found.stream()
+				.map(place -> new RoutePlanner.Stop(place.getId(), LatLng.from(place.getLocation()), place.getStayMinutes(),
+						hoursByPlace.get(place.getId()), kind(place), place.getSignalCount()))
 				.toList();
 	}
 
-	private static RoutePlanner.Stop stop(Place place, Map<Long, OpeningHours> hoursByPlace, boolean filled) {
-		return new RoutePlanner.Stop(place.getId(), LatLng.from(place.getLocation()), place.getStayMinutes(),
-				hoursByPlace.get(place.getId()), filled);
+	private static RoutePlanner.Kind kind(Place place) {
+		if (RESTAURANT_CLASS2_CODES.contains(place.getClass2Code())) {
+			return RoutePlanner.Kind.RESTAURANT;
+		}
+		return FOOD_CLASS1_CODE.equals(place.getClass1Code()) ? RoutePlanner.Kind.CAFE : RoutePlanner.Kind.SIGHT;
+	}
+
+	private static String multiPoint(List<LatLng> points) {
+		return points.stream()
+				.map(point -> "(" + point.lng() + " " + point.lat() + ")")
+				.collect(Collectors.joining(",", "MULTIPOINT(", ")"));
 	}
 
 	/** 여행 제목 템플릿 (LLM이 정해지기 전): "서울 2박 3일 여행", 당일이면 "서울 당일 여행" */
