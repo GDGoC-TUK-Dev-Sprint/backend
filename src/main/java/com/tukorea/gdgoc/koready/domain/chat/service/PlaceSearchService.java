@@ -5,10 +5,12 @@ import com.tukorea.gdgoc.koready.domain.chat.repository.PlaceSearchRepository.Pl
 import com.tukorea.gdgoc.koready.global.exception.ApiException;
 import com.tukorea.gdgoc.koready.global.exception.ErrorCode;
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Service;
@@ -27,9 +29,22 @@ public class PlaceSearchService {
 	private final EmbeddingModel embeddingModel;
 	private final PlaceSearchRepository placeSearchRepository;
 
-	/** 기간은 행사를 거르는 데 쓴다. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE} */
-	public List<PlaceDocument> search(String question, LocalDate startDate, LocalDate endDate) {
-		return placeSearchRepository.search(embed(question), words(question), startDate, endDate);
+	/**
+	 * 질문에 맞을 만한 장소 뒤에, 앞 대화에 이름이 나온 장소를 더한다. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE}
+	 *
+	 * @param recentTexts 앞 대화의 글
+	 * @param startDate 이 기간에 열지 않는 행사는 뺀다
+	 */
+	public List<PlaceDocument> search(String question, List<String> recentTexts, LocalDate startDate, LocalDate endDate) {
+		List<PlaceDocument> found = placeSearchRepository.search(embed(question), words(question), startDate, endDate);
+		List<PlaceDocument> mentioned = recentTexts.isEmpty() ? List.of()
+				: placeSearchRepository.findMentioned(String.join("\n", recentTexts), startDate, endDate);
+		return Stream.concat(found.stream(), mentioned.stream()).distinct().toList();
+	}
+
+	/** 이 장소들의 글 */
+	public List<PlaceDocument> find(Collection<Long> placeIds) {
+		return placeSearchRepository.findByPlaceIds(placeIds);
 	}
 
 	private float[] embed(String question) {

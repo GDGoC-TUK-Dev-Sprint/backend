@@ -1,0 +1,39 @@
+package com.tukorea.gdgoc.koready.domain.chat.dto;
+
+import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
+import java.time.OffsetDateTime;
+import java.util.List;
+
+/**
+ * 챗봇 답변.
+ *
+ * @param places 추천 장소 카드. 추천할 곳이 없으면 비어 있다
+ * @param suggestedQuestions 이어서 물어볼 만한 질문
+ */
+public record ChatMessageResponse(String reply, List<RecommendedPlace> places, List<String> suggestedQuestions,
+		OffsetDateTime answeredAt) {
+
+	/**
+	 * @param summary 한 줄 설명
+	 * @param tags 분위기 표현
+	 * @param reference 거리를 잰 기준 위치. 여행이 없으면 null
+	 * @param inTrip 이미 내 일정에 있으면 그 일자, 없으면 null
+	 */
+	public record RecommendedPlace(PlaceSummary place, String summary, List<String> tags, Reference reference,
+			InTrip inTrip) {
+	}
+
+	/** @param walkMinutes 걷기에 멀면 null (거리만 보인다) */
+	public record Reference(ReferenceType type, String label, int distanceM, Integer walkMinutes) {
+	}
+
+	public enum ReferenceType {
+		/** 다음 일정 항목 */
+		NEXT_ITEM,
+		/** 숙소 (남은 일정 항목이 없을 때) */
+		STAY
+	}
+
+	public record InTrip(int dayNumber) {
+	}
+}

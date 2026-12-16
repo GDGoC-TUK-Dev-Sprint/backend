@@ -4,8 +4,10 @@ import com.tukorea.gdgoc.koready.domain.chat.config.ChatSearchProperties;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceSql;
 import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -50,6 +52,28 @@ public class PlaceSearchRepository {
 			ORDER BY distance, place_id
 			""".formatted(PlaceSql.CANDIDATE_SCOPE);
 
+	/** 이름 뒤의 괄호 설명("종묘 [유네스코 세계유산]", "조계사(서울)")과 띄어쓰기는 빼고 찾는다. 긴 이름이 먼저다 */
+	private static final String MENTIONED = """
+			SELECT place_id, content FROM (
+			  SELECT e.place_id, e.content, regexp_replace(p.name_ko, '[\\[(].*$|\\s', '', 'g') AS name
+			  FROM place_embeddings e JOIN places p ON p.id = e.place_id
+			  WHERE %s
+			) named
+			WHERE length(name) >= 2 AND strpos(regexp_replace(:text, '\\s', '', 'g'), name) > 0
+			ORDER BY length(name) DESC, place_id LIMIT :limit
+			""".formatted(PlaceSql.CANDIDATE_SCOPE);
+	private static final int MAX_MENTIONED = 5;
+
+	/** 임베딩이 없는 장소는 이름만 준다 */
+	private static final String BY_IDS = """
+			SELECT p.id AS place_id, coalesce(e.content, p.name_ko) AS content
+			FROM places p LEFT JOIN place_embeddings e ON e.place_id = p.id
+			WHERE p.id IN (:placeIds) ORDER BY p.id
+			""";
+
+	private static final RowMapper<PlaceDocument> DOCUMENT =
+			(rs, rowNum) -> new PlaceDocument(rs.getLong("place_id"), rs.getString("content"));
+
 	private final NamedParameterJdbcTemplate jdbc;
 	private final ChatSearchProperties properties;
 
@@ -68,8 +92,21 @@ public class PlaceSearchRepository {
 				.addValue("semanticLimit", properties.semanticLimit())
 				.addValue("wordLimit", properties.wordLimit())
 				.addValue("rareWordMaxPlaces", properties.rareWordMaxPlaces());
-		return jdbc.query(SEARCH, params,
-				(rs, rowNum) -> new PlaceDocument(rs.getLong("place_id"), rs.getString("content")));
+		return jdbc.query(SEARCH, params, DOCUMENT);
+	}
+
+	/** 글에 이름이 나온 장소 */
+	public List<PlaceDocument> findMentioned(String text, LocalDate startDate, LocalDate endDate) {
+		return jdbc.query(MENTIONED, new MapSqlParameterSource()
+				.addValue("text", text)
+				.addValue("startDate", startDate)
+				.addValue("endDate", endDate)
+				.addValue("limit", MAX_MENTIONED), DOCUMENT);
+	}
+
+	public List<PlaceDocument> findByPlaceIds(Collection<Long> placeIds) {
+		return placeIds.isEmpty() ? List.of()
+				: jdbc.query(BY_IDS, new MapSqlParameterSource("placeIds", placeIds), DOCUMENT);
 	}
 
 	/** 장소와, 임베딩한 장소 글(이름·분류·구·소개·메뉴) */

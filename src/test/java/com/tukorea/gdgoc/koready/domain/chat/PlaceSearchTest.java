@@ -125,7 +125,7 @@ class PlaceSearchTest {
 	}
 
 	private List<PlaceDocument> search(String question) {
-		return placeSearchService.search(question, TestClockConfig.TODAY, TestClockConfig.TODAY);
+		return placeSearchService.search(question, List.of(), TestClockConfig.TODAY, TestClockConfig.TODAY);
 	}
 
 	private List<Long> ids(String question) {

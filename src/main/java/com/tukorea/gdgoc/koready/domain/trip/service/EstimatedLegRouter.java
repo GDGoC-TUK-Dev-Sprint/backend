@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @RequiredArgsConstructor
-class EstimatedLegRouter implements LegRouter {
+public class EstimatedLegRouter implements LegRouter {
 
 	private static final double EARTH_RADIUS_M = 6_371_000;
 
