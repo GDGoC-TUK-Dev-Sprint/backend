@@ -31,7 +31,7 @@ class OdsayLegRouterTest {
 	private static final LatLng FAR = new LatLng(37.5936, 126.9826);
 
 	private final RouteProperties properties = new RouteProperties(LocalTime.of(9, 0), LocalTime.of(21, 0), 1000, 1.3,
-			67, 333, 10);
+			67, 333, 10, LocalTime.of(11, 30), LocalTime.of(13, 30), LocalTime.of(17, 30), LocalTime.of(19, 30), 60, 1000);
 	private final EstimatedLegRouter estimated = new EstimatedLegRouter(properties);
 	private final OdsayClient odsay = mock(OdsayClient.class);
 	private final OdsayLegRouter router = new OdsayLegRouter(estimated, odsay);

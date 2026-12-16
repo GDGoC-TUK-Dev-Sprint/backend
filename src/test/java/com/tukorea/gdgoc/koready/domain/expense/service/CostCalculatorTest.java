@@ -23,7 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * 일정 장소로 항목별·일자별 경비를 가르는 규칙 (식비는 식사 수, 쇼핑·기타는 해당 장소가 있는 날만).
+ * 일정 장소로 항목별·일자별 경비를 가르는 규칙 (식비는 식사 수(적어도 두 끼), 쇼핑·기타는 해당 장소가 있는 날만).
  * 통계는 1인 월 평균 소비 70만원, 쇼핑 50%·레저 10%로 두어 하루 쇼핑 5만원, 레저 1만원이 된다 (체류일 7일 가정).
  */
 class CostCalculatorTest {
@@ -66,6 +66,8 @@ class CostCalculatorTest {
 	@Test
 	void foodCountsMealTypeAndRestaurantsButNotCafesOrSnacks() {
 		givenItems(
+				item(DAY1, MealType.LUNCH, "FD", "FD01"),
+				item(DAY1, MealType.DINNER, "FD", "FD02"),
 				item(DAY1, null, "FD", "FD01"), // 식사류 음식점 (mealType 없이 고른 식당)
 				item(DAY1, null, "FD", "FD05"), // 카페
 				item(DAY1, null, "FD", "FD03"), // 간이음식
@@ -74,10 +76,20 @@ class CostCalculatorTest {
 
 		CostEstimate estimate = calculator.calculate(trip);
 
-		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(8_000, 15_000));
+		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(24_000, 45_000));
 		assertThat(food(estimate, 1)).isEqualTo(new CostEstimate.Range(16_000, 30_000));
-		assertThat(food(estimate, 2)).isEqualTo(CostEstimate.Range.ZERO);
 		assertThat(estimate.sources().get(ExpenseItem.FOOD)).isEqualTo(CostEstimate.Source.MEAL_PRICE);
+	}
+
+	@Test
+	void everyDayCountsAtLeastTwoMeals() {
+		// 저녁 음식점을 넣지 못한 날과 일정이 없는 날도 두 끼는 먹는다
+		givenItems(item(DAY1, MealType.LUNCH, "FD", "FD01"));
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(16_000, 30_000));
+		assertThat(food(estimate, 1)).isEqualTo(new CostEstimate.Range(16_000, 30_000));
 	}
 
 	@Test

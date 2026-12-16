@@ -38,7 +38,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 /**
  * 동선 만들기. 여행은 2026-11-10(화)~11-12(목) 명동 숙소이고, 장소는 테스트가 숙소 근처에 넣는다 (모두 롤백).
  * A·D는 걸어서 가는 곳, B는 3.3km(대중교통), C는 10:00~18:00에만 연다.
- * 담은 장소가 9곳(3일 × 하루 권장 최소 3곳)보다 적으면 덤프 장소가 추천순으로 채워진다 ({@code AUTO_FILL}).
+ * 날마다 점심·저녁에 덤프 음식점이 들어가고({@code MEAL}), 식사 전에 남는 시간은 덤프 장소로 채워진다 ({@code AUTO_FILL}).
  * ODsay는 가짜이고 기본은 키가 없는 것과 같아, 구간은 좌표 추정값이다 ({@link Odsay}만 켠다).
  */
 @IntegrationTest
@@ -107,41 +107,44 @@ class TripRouteTest {
 		}
 
 		@Test
-		void fewPlacesAreFilledUpToRecommendedMinimumInRecommendationOrder() {
+		void everyDayHasMealsAndSpareTimeIsFilledWithRecommendedPlaces() {
 			route(placeA, placeB, placeC, placeD);
 			flush();
 
-			// 담은 4곳 + 추천 5곳 = 9곳. 채운 장소는 추천 목록 앞쪽에서 오고, 장소 선택으로 돌아가도 담김으로 보이지 않는다
 			List<Long> filled = savedPlaceIds("AUTO_FILL");
-			assertThat(filled).hasSize(5).doesNotContain(placeA, placeB, placeC, placeD);
-			MvcTestResult candidates = mvc.get().uri("/api/trips/{tripId}/candidates?size=14", tripId)
-					.header("X-Dev-User-Id", userId).exchange();
-			assertThat(ids(candidates, "$.items[*].place.placeId")).containsAll(filled);
-			for (Long placeId : filled) {
-				assertThat(read(candidates, "$.items[?(@.place.placeId == " + placeId + ")].inTrip"))
-						.isEqualTo(List.of(false));
-			}
-			List<String> origins = new ArrayList<>();
+			assertThat(filled).isNotEmpty().doesNotContain(placeA, placeB, placeC, placeD);
 			for (int day = 1; day <= 3; day++) {
-				origins.addAll(list(day(day), "$.items[*].origin"));
+				MvcTestResult result = day(day);
+				List<Map<String, Object>> meals = list(result, "$.items[?(@.mealType != null)]");
+				assertThat(meals).extracting(meal -> meal.get("mealType")).containsExactly("LUNCH", "DINNER");
+				assertThat(meals).extracting(meal -> meal.get("origin")).containsOnly("MEAL");
+				assertThat(LocalTime.parse((String) meals.get(0).get("arriveTime")))
+						.isBetween(LocalTime.of(11, 30), LocalTime.of(13, 30));
+				assertThat(LocalTime.parse((String) meals.get(1).get("arriveTime")))
+						.isBetween(LocalTime.of(17, 30), LocalTime.of(19, 30));
 			}
-			assertThat(origins).containsOnly("SELECTED", "AUTO_FILL").contains("AUTO_FILL");
+			// 장소 선택으로 돌아가도 채운 장소는 담김으로 보이지 않는다
+			MvcTestResult candidates = mvc.get().uri("/api/trips/{tripId}/candidates?size=50", tripId)
+					.header("X-Dev-User-Id", userId).exchange();
+			List<Long> inTrip = ids(candidates, "$.items[?(@.inTrip == true)].place.placeId");
+			assertThat(inTrip).doesNotContainAnyElementsOf(filled);
 		}
 
 		@Test
-		void enoughPlacesAreNotFilled() {
-			long[] nine = {placeA, placeB, placeC, placeD,
+		void fullDaysAreNotFilled() {
+			// 당일 여행에 권장 최대(5곳)를 넘겨 담으면 식사 자리만 더한다
+			userId = insertUser();
+			tripId = createTrip(userId, TRIP.replace("2026-11-12", "2026-11-10"));
+			long[] six = {placeA, placeB, placeC, placeD,
 					insertPlace("TR5", "시험 장소 5", 0.0025, "UNKNOWN", 30),
-					insertPlace("TR6", "시험 장소 6", -0.0025, "UNKNOWN", 30),
-					insertPlace("TR7", "시험 장소 7", 0.0035, "UNKNOWN", 30),
-					insertPlace("TR8", "시험 장소 8", -0.0035, "UNKNOWN", 30),
-					insertPlace("TR9", "시험 장소 9", 0.0045, "UNKNOWN", 30)};
+					insertPlace("TR6", "시험 장소 6", -0.0025, "UNKNOWN", 30)};
 			flush();
 
-			assertThat(route(nine)).hasStatus(HttpStatus.CREATED);
+			assertThat(route(six)).hasStatus(HttpStatus.CREATED);
 
 			assertThat(savedPlaceIds("AUTO_FILL")).isEmpty();
-			assertThat(savedPlaceIds()).hasSize(9);
+			assertThat(savedPlaceIds("SELECTED")).hasSize(6);
+			assertThat(savedPlaceIds("MEAL")).hasSize(2);
 		}
 
 		@Test
@@ -226,6 +229,20 @@ class TripRouteTest {
 		}
 
 		@Test
+		void dinnerStaysInDinnerTimeWhenAPlaceBeforeItIsDeleted() {
+			route(placeA);
+			flush();
+			long beforeDinner = ids(day(1), "$.items[?(@.mealType == null)].itemId").getLast();
+
+			MvcTestResult result = mvc.delete().uri("/api/trips/{tripId}/items/{itemId}", tripId, beforeDinner)
+					.header("X-Dev-User-Id", userId).exchange();
+
+			assertThat(result).hasStatusOk();
+			List<String> dinner = list(result, "$.items[?(@.mealType == 'DINNER')].arriveTime");
+			assertThat(LocalTime.parse(dinner.getFirst())).isAfterOrEqualTo(LocalTime.of(17, 30));
+		}
+
+		@Test
 		void placeClosedForTheWholeTripIsUnscheduledAndNotSaved() {
 			long sundayOnly = insertPlace("TRS", "일요일만 여는 곳", 0.001, "STRUCTURED", 60);
 			jdbc.update("INSERT INTO place_opening_hours (place_id, day_of_week, open_time, close_time) "
@@ -245,14 +262,13 @@ class TripRouteTest {
 
 		@Test
 		void callingAgainReplacesTheRouteAndResetsReorderedDay() {
-			// 장소 수가 일수보다 많아야 한 날에 여럿이 놓인다: 당일 여행으로 바꿔 부른다
 			userId = insertUser();
 			tripId = createTrip(userId, TRIP.replace("2026-11-12", "2026-11-10"));
 			route(placeA, placeC, placeD);
 			flush();
 			List<Long> planned = itemPlaceIds(day(1));
 			List<Long> itemIds = ids(day(1), "$.items[*].itemId");
-			assertThat(itemIds).hasSize(3);
+			assertThat(planned).contains(placeA, placeC, placeD);
 			assertThat(reorder(1, itemIds.reversed())).hasStatusOk();
 			flush();
 			assertThat(itemPlaceIds(day(1))).isNotEqualTo(planned);
@@ -513,10 +529,10 @@ class TripRouteTest {
 		return jdbc.queryForObject("SELECT id FROM trips WHERE user_id = ?", Long.class, ownerId);
 	}
 
-	/** 숙소에서 위도로 dLat만큼 떨어진 시험 장소. 후보 범위에 드는 덤프 관광지 하나의 분류를 빌린다 */
+	/** 숙소에서 위도로 dLat만큼 떨어진 시험 장소. 후보 범위에 드는 덤프 관광지(음식점이 아닌 곳) 하나의 분류를 빌린다 */
 	private long insertPlace(String contentId, String name, double dLat, String hoursType, int stayMinutes) {
 		Map<String, Object> classes = jdbc.queryForMap("SELECT p.class1_code, p.class2_code, p.class3_code FROM places p "
-				+ "WHERE p.content_type_id <> 32 AND p.class1_code <> 'AC' AND " + PlaceSql.NOT_EXCLUDED + " LIMIT 1");
+				+ "WHERE p.content_type_id <> 32 AND p.class1_code = 'VE' AND " + PlaceSql.NOT_EXCLUDED + " LIMIT 1");
 		return jdbc.queryForObject("""
 				INSERT INTO places (content_id, content_type_id, class1_code, class2_code, class3_code, name_ko,
 				                    ldong_regn_cd, ldong_signgu_cd, location, hours_type, fee_type, stay_minutes,

@@ -30,8 +30,8 @@ import org.springframework.stereotype.Component;
 /**
  * 여행 일정으로 항목별·일자별 1인 예상 경비 범위를 계산한다. 숙박·항공은 경비에 넣지 않는다.
  * <ul>
- *   <li>식비: 그날 식사 일정 수 × 1끼 단가 범위(설정값). 식사 일정은 mealType이 있거나 식사류 음식점(한식·외국식)인 일정이고,
- *       카페·간이음식은 식사로 세지 않는다</li>
+ *   <li>식비: 그날 식사 수 × 1끼 단가 범위(설정값). 식사 수는 식사 일정(mealType이 있거나 식사류 음식점(한식·외국식)인 일정) 수이고,
+ *       음식점을 넣지 못했거나 지운 날도 점심·저녁 두 끼는 센다. 카페·간이음식은 식사로 세지 않는다</li>
  *   <li>기타: 레저 업종 카드 소비 통계(국적별 1일 1인)를 체험·레저 장소가 있는 날에만 넣는다. 의료·여행 업종은 넣지 않는다</li>
  *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다</li>
  *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 평균 소비 × 업종 비율 ÷ 체류일 가정. 최근 월들의 최소~최대가 범위</li>
@@ -70,6 +70,9 @@ class CostCalculator {
 	/** 쇼핑을 넣는 장소: 쇼핑(SH) 대분류 전체 (백화점·쇼핑몰·면세점·전문상가·시장 등) */
 	private static final Set<String> SHOPPING_CLASS1_CODES = Set.of("SH");
 
+	/** 식사 일정이 적어도 하루에 세는 식사 수 (점심·저녁) */
+	private static final int MIN_MEALS_PER_DAY = 2;
+
 	private final TripScheduleRepository schedule;
 	private final CostStatsRepository stats;
 	private final ExpenseProperties properties;
@@ -85,7 +88,7 @@ class CostCalculator {
 		Map<Long, Integer> fareByDay = fareByDay(legs);
 		int fareUnavailableLegs = (int) legs.stream().filter(leg -> leg.getFareKrw() == null).count();
 		List<TripScheduleRepository.ItemRef> scheduleItems = schedule.findItems(trip.getId());
-		Map<Long, CostEstimate.Range> foodByDay = foodByDay(scheduleItems);
+		Map<Long, CostEstimate.Range> foodByDay = foodByDay(days, scheduleItems);
 		Set<Long> shoppingDays = scheduleItems.stream()
 				.filter(CostCalculator::isShopping)
 				.map(TripScheduleRepository.ItemRef::getDayId)
@@ -108,7 +111,7 @@ class CostCalculator {
 			if (!leisureDays.contains(day.getId())) {
 				items.put(ExpenseItem.OTHER, CostEstimate.Range.ZERO);
 			}
-			items.put(ExpenseItem.FOOD, foodByDay.getOrDefault(day.getId(), CostEstimate.Range.ZERO));
+			items.put(ExpenseItem.FOOD, foodByDay.get(day.getId()));
 			int fare = fareByDay.getOrDefault(day.getId(), 0);
 			items.put(ExpenseItem.TRANSPORT, new CostEstimate.Range(fare, fare));
 			items.put(ExpenseItem.SIGHTSEEING, fees.byDay().getOrDefault(day.getId(), CostEstimate.Range.ZERO));
@@ -184,8 +187,9 @@ class CostCalculator {
 		return sums;
 	}
 
-	/** 일자별 식비 범위 = 식사 일정 수 × 1끼 단가 범위 */
-	private Map<Long, CostEstimate.Range> foodByDay(List<TripScheduleRepository.ItemRef> scheduleItems) {
+	/** 일자별 식비 범위 = 식사 수(식사 일정 수, 적어도 두 끼) × 1끼 단가 범위 */
+	private Map<Long, CostEstimate.Range> foodByDay(List<TripDay> days,
+			List<TripScheduleRepository.ItemRef> scheduleItems) {
 		int min = Math.max(0, properties.mealPriceMinKrw());
 		int max = Math.max(min, properties.mealPriceMaxKrw());
 		CostEstimate.Range perMeal = new CostEstimate.Range(min, max);
@@ -196,7 +200,9 @@ class CostCalculator {
 			}
 		}
 		Map<Long, CostEstimate.Range> byDay = new HashMap<>();
-		mealCounts.forEach((dayId, count) -> byDay.put(dayId, perMeal.times(count)));
+		for (TripDay day : days) {
+			byDay.put(day.getId(), perMeal.times(Math.max(MIN_MEALS_PER_DAY, mealCounts.getOrDefault(day.getId(), 0))));
+		}
 		return byDay;
 	}
 

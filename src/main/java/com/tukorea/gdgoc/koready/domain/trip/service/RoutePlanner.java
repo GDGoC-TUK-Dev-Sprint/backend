@@ -4,84 +4,124 @@ import com.tukorea.gdgoc.koready.domain.candidate.config.CandidateProperties;
 import com.tukorea.gdgoc.koready.domain.place.service.OpeningHours;
 import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
 import com.tukorea.gdgoc.koready.domain.trip.dto.UnscheduledReason;
+import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
+import com.tukorea.gdgoc.koready.domain.trip.service.DayTimeline.Slot;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 동선 만들기의 계산: 휴무 → 일자 배정 → 일자 안 방문 순서. DB 없이 좌표·체류시간·운영시간만으로 정한다.
- * 이동시간은 좌표 추정값이고({@link EstimatedLegRouter}, 순서를 정할 때는 경로 API를 부르지 않는다), 같은 입력이면 같은 결과다.
+ * 동선 만들기의 계산: 휴무 → 일자 배정 → 식사 자리를 둔 하루 시간 맞추기 → 남는 시간 채우기 → 식사 자리 음식점.
+ * DB 없이 좌표·체류시간·운영시간만으로 정한다. 이동시간은 좌표 추정값이고({@link EstimatedLegRouter}, 순서를 정할 때는 경로 API를
+ * 부르지 않는다), 같은 입력이면 같은 결과다.
  * <ol>
  * <li>휴무: 여행 날짜 중 여는 날이 없는 장소는 넣지 않는다 ({@code CLOSED_DURING_TRIP})</li>
- * <li>일자 배정: 좌표 k-means(k = 일수와 장소 수 중 작은 값, 무작위 없음) → 하루 최대 수를 넘는 묶음은 중심에서 먼 장소부터
- * 가까운 묶음으로 → 장소가 적은 묶음은 다른 묶음의 가까운 장소를 받아 최소 수를 채움 → 묶음과 날짜를 그날 쉬는 장소가 가장 적게 짝짓기
- * → 그래도 쉬는 날에 놓인 장소는 여는 날 중 자리가 있는 가까운 날로</li>
- * <li>방문 순서: 영업시간 안에 머물고 하루 끝 시각 전에 숙소로 돌아오는 순서 중 숙소 도착이 가장 이른 것 (완전 탐색).
- * 그런 순서가 없으면 영업시간이 가장 빠듯한 장소부터(자동으로 채운 장소 먼저) 다른 날로 옮기고, 둘 날이 없으면 넣지 않는다
- * ({@code NOT_ENOUGH_TIME})</li>
+ * <li>일자 배정(담은 음식점 제외): 좌표 k-means(k = 일수와 장소 수 중 작은 값, 무작위 없음) → 하루 최대 수를 넘는 묶음은 중심에서
+ * 먼 장소부터 가까운 묶음으로 → 장소가 적은 묶음은 다른 묶음의 가까운 장소를 받아 최소 수를 채움 → 묶음과 날짜를 그날 쉬는 장소가
+ * 가장 적게 짝짓기 → 그래도 쉬는 날에 놓인 장소는 여는 날 중 자리가 있는 가까운 날로</li>
+ * <li>방문 순서: 날마다 점심·저녁 자리를 두고 지킬 수 있는 순서 중 이동·대기가 가장 적은 것 ({@link DayTimeline#bestOrder}).
+ * 담은 장소를 다 넣을 수 없으면 다른 날로 옮기고, 둘 날이 없으면 넣지 않는다 ({@code NOT_ENOUGH_TIME})</li>
+ * <li>담은 음식점은 식사 자리에 먼저 넣는다</li>
+ * <li>식사 전에 남는 시간은 추천 장소로, 비어 있는 식사 자리는 가까운 음식점으로 채운다 ({@link DayFiller})</li>
  * </ol>
- * 자동으로 채운 장소({@link Stop#filled})는 담은 장소와 같이 배정하되, 못 넣어도 결과의 넣지 못한 장소에 넣지 않는다.
- * 시각은 숙소 출발(하루 시작) + 이동 + 체류를 이어 붙이고 여는 시각 전이면 기다린다. 저장할 때 {@link DayRecalculator}가 같은 규칙으로 다시 계산한다.
+ * 시각은 숙소 출발(하루 시작) + 이동 + 체류를 이어 붙인 것이고, 저장할 때 {@link DayRecalculator}가 같은 규칙으로 다시 계산한다.
  */
 @Component
 @RequiredArgsConstructor
 class RoutePlanner {
 
 	private static final int MAX_ITERATIONS = 100;
+	private static final Set<MealType> BOTH_MEALS = Collections.unmodifiableSet(EnumSet.allOf(MealType.class));
+	/** 담은 장소 때문에 두 끼를 다 둘 수 없는 날에 차례로 해 보는 식사 자리 */
+	private static final List<Set<MealType>> FEWER_MEALS = List.of(Set.of(MealType.LUNCH), Set.of(MealType.DINNER),
+			Set.of());
 
-	private final EstimatedLegRouter legRouter;
+	private final DayTimeline timeline;
+	private final DayFiller filler;
 	private final RouteProperties properties;
 	private final CandidateProperties candidateProperties;
+
+	/** 식사 자리에 들어가는 음식점, 하루에 여럿 채우지 않는 카페, 그 밖의 장소 */
+	enum Kind {
+		SIGHT, RESTAURANT, CAFE
+	}
 
 	/**
 	 * 동선에 넣을 장소.
 	 *
 	 * @param stayMinutes 체류시간 (장소의 체류시간)
-	 * @param filled 담은 장소가 아니라 추천순으로 자동으로 채운 장소
+	 * @param signalCount 인기도 신호 개수 (채울 장소를 고를 때 쓴다)
 	 */
-	record Stop(long placeId, LatLng location, int stayMinutes, OpeningHours hours, boolean filled) {
+	record Stop(long placeId, LatLng location, int stayMinutes, OpeningHours hours, Kind kind, int signalCount) {
 	}
 
-	/** 방문 하나. 시각은 그날 0시부터의 분이다 */
-	record Visit(Stop stop, int arrive, int depart) {
+	/**
+	 * 방문 하나. 시각은 그날 0시부터의 분이다.
+	 *
+	 * @param meal 식사 자리면 점심·저녁, 아니면 null
+	 */
+	record Visit(Stop stop, MealType meal, int arrive, int depart) {
 	}
 
 	/**
 	 * 계산 결과.
 	 *
 	 * @param days 날짜마다 방문 순서 (장소가 없는 날은 빈 목록)
-	 * @param unscheduled 넣지 못한 담은 장소 ID와 이유 (받은 순서, 자동으로 채운 장소는 빼고)
+	 * @param unscheduled 넣지 못한 담은 장소 ID와 이유 (받은 순서)
 	 */
 	record Plan(List<List<Visit>> days, Map<Long, UnscheduledReason> unscheduled) {
 	}
 
-	/** {@code stops}의 장소 ID는 서로 달라야 한다 */
-	Plan plan(LatLng stay, List<LocalDate> dates, List<Stop> stops) {
+	/**
+	 * @param selected 담은 장소. ID는 서로 달라야 한다
+	 * @param recommended 남는 시간에 채울 추천 장소 (추천순, 담은 장소·음식점 제외)
+	 * @param restaurantsNear 주어진 위치들 근처의 음식점
+	 */
+	Plan plan(LatLng stay, List<LocalDate> dates, List<Stop> selected, List<Stop> recommended,
+			Function<List<LatLng>, List<Stop>> restaurantsNear) {
 		Map<Long, UnscheduledReason> unscheduled = new HashMap<>();
-		List<Stop> opening = new ArrayList<>();
-		for (Stop stop : stops) {
-			if (dates.stream().anyMatch(stop.hours()::opensOn)) {
-				opening.add(stop);
-			} else {
+		List<Stop> sights = new ArrayList<>();
+		List<Stop> restaurants = new ArrayList<>();
+		for (Stop stop : selected) {
+			if (dates.stream().noneMatch(stop.hours()::opensOn)) {
 				unscheduled.put(stop.placeId(), UnscheduledReason.CLOSED_DURING_TRIP);
+			} else {
+				(stop.kind() == Kind.RESTAURANT ? restaurants : sights).add(stop);
 			}
 		}
-		List<List<Stop>> days = assignDays(stay, dates, opening, unscheduled);
-		List<List<Visit>> visits = orderDays(stay, dates, days, unscheduled);
+		List<List<Stop>> assigned = assignDays(stay, dates, sights, unscheduled);
+		List<Set<MealType>> meals = fitTime(stay, dates, assigned, unscheduled);
+		List<List<Slot>> days = new ArrayList<>();
+		for (int d = 0; d < dates.size(); d++) {
+			days.add(timeline.bestOrder(stay, dates.get(d), slots(assigned.get(d), meals.get(d))));
+		}
+		restaurants.forEach(restaurant -> seatSelected(stay, dates, days, restaurant, unscheduled));
+		filler.fillSpareTime(stay, dates, days, recommended);
+		filler.seatMeals(stay, dates, days, restaurantsNear);
 
+		List<List<Visit>> visits = new ArrayList<>();
+		for (int d = 0; d < dates.size(); d++) {
+			visits.add(timeline.schedule(stay, dates.get(d), days.get(d)).stream()
+					.map(timed -> new Visit(timed.slot().stop(), timed.slot().meal(), timed.arrive(), timed.depart()))
+					.toList());
+		}
 		Map<Long, UnscheduledReason> inRequestOrder = new LinkedHashMap<>();
-		stops.stream()
-				.filter(stop -> !stop.filled() && unscheduled.containsKey(stop.placeId()))
+		selected.stream()
+				.filter(stop -> unscheduled.containsKey(stop.placeId()))
 				.forEach(stop -> inRequestOrder.put(stop.placeId(), unscheduled.get(stop.placeId())));
 		return new Plan(visits, inRequestOrder);
 	}
@@ -327,44 +367,51 @@ class RoutePlanner {
 		return best;
 	}
 
-	// --- 방문 순서
-
-	/** 날짜마다 방문 순서. 지킬 수 있는 순서가 없는 날은 영업시간이 가장 빠듯한 장소부터 다른 날로 옮기거나 뺀다 */
-	private List<List<Visit>> orderDays(LatLng stay, List<LocalDate> dates, List<List<Stop>> days,
-			Map<Long, UnscheduledReason> unscheduled) {
-		List<List<Visit>> visits = new ArrayList<>(Collections.nCopies(days.size(), List.of()));
-		for (int d = 0; d < days.size(); d++) {
-			List<Visit> order = bestOrder(stay, dates.get(d), days.get(d));
-			while (order == null) {
-				Stop tightest = tightest(stay, dates.get(d), days.get(d));
-				days.get(d).remove(tightest);
-				// 받는 날은 그 장소를 더해도 지킬 수 있는 순서가 있어야 한다 (한 번 받은 날은 끝까지 지킬 수 있다)
-				Integer target = nearestDay(stay, dates, days, tightest, d,
-						day -> bestOrder(stay, dates.get(day), with(days.get(day), tightest)) != null);
-				if (target == null) {
-					unscheduled.put(tightest.placeId(), UnscheduledReason.NOT_ENOUGH_TIME);
-				} else {
-					days.get(target).add(tightest);
-					if (target < d) {
-						visits.set(target, bestOrder(stay, dates.get(target), days.get(target)));
-					}
-				}
-				order = bestOrder(stay, dates.get(d), days.get(d));
-			}
-			visits.set(d, order);
-		}
-		return visits;
-	}
+	// --- 시간 맞추기
 
 	/**
-	 * 옮기거나 뺄 장소: 영업시간이 가장 빠듯한 곳(하루 시작~끝 시각 중 여는 시간이 가장 짧은 곳), 같으면 오래 머무는 곳, 같으면 뒤에 놓인 곳.
-	 * 담은 장소를 먼저 지킨다: 자동으로 채운 장소를 모두 빼면 지킬 수 있는 날이면 채운 장소 중에서, 빼도 안 되면 원인이 담은 장소라 그중에서 고른다.
+	 * 날마다 점심·저녁 자리를 두고도 지킬 수 있는 순서가 있게 맞춘다. 없으면 영업시간이 가장 빠듯한 장소를 다른 날로 옮기고,
+	 * 옮길 날이 없으면 담은 장소를 지키려고 그날 식사 자리를 줄이고, 그래도 안 되면 그 장소를 넣지 않는다.
 	 */
-	private Stop tightest(LatLng stay, LocalDate date, List<Stop> dayStops) {
-		List<Stop> selected = dayStops.stream().filter(stop -> !stop.filled()).toList();
-		List<Stop> filled = dayStops.stream().filter(Stop::filled).toList();
-		boolean filledAreTheCause = !filled.isEmpty() && bestOrder(stay, date, selected) != null;
-		List<Stop> stops = filledAreTheCause || selected.isEmpty() ? filled : selected;
+	private List<Set<MealType>> fitTime(LatLng stay, List<LocalDate> dates, List<List<Stop>> days,
+			Map<Long, UnscheduledReason> unscheduled) {
+		List<Set<MealType>> meals = new ArrayList<>(Collections.nCopies(days.size(), BOTH_MEALS));
+		for (int d = 0; d < days.size(); d++) {
+			LocalDate date = dates.get(d);
+			while (timeline.bestOrder(stay, date, slots(days.get(d), meals.get(d))) == null) {
+				List<Stop> all = List.copyOf(days.get(d));
+				Stop tightest = tightest(date, all);
+				days.get(d).remove(tightest);
+				// 받는 날은 그 장소를 더해도 지킬 수 있는 순서가 있어야 한다 (한 번 받은 날은 끝까지 지킬 수 있다)
+				Integer target = nearestDay(stay, dates, days, tightest, d, day -> timeline.bestOrder(stay, dates.get(day),
+						slots(with(days.get(day), tightest), meals.get(day))) != null);
+				if (target != null) {
+					days.get(target).add(tightest);
+					continue;
+				}
+				Optional<Set<MealType>> fewer = FEWER_MEALS.stream()
+						.filter(set -> timeline.bestOrder(stay, date, slots(all, set)) != null)
+						.findFirst();
+				if (fewer.isPresent()) {
+					days.set(d, new ArrayList<>(all));
+					meals.set(d, fewer.get());
+				} else {
+					unscheduled.put(tightest.placeId(), UnscheduledReason.NOT_ENOUGH_TIME);
+				}
+			}
+		}
+		return meals;
+	}
+
+	private static List<Slot> slots(List<Stop> stops, Set<MealType> meals) {
+		List<Slot> slots = new ArrayList<>();
+		stops.forEach(stop -> slots.add(Slot.of(stop)));
+		meals.forEach(meal -> slots.add(Slot.reserved(meal)));
+		return slots;
+	}
+
+	/** 옮기거나 뺄 장소: 하루 시작~끝 시각 중 여는 시간이 가장 짧은 곳, 같으면 오래 머무는 곳, 같으면 뒤에 놓인 곳 */
+	private Stop tightest(LocalDate date, List<Stop> stops) {
 		int from = OpeningHours.minutes(properties.dayStart());
 		int to = OpeningHours.minutes(properties.dayEnd());
 		Comparator<Stop> tighter = Comparator.<Stop>comparingInt(stop -> stop.hours().openMinutesBetween(date, from, to))
@@ -378,96 +425,51 @@ class RoutePlanner {
 		return tightest;
 	}
 
+	// --- 담은 음식점
+
 	/**
-	 * 영업시간 안에 머물고 하루 끝 시각 전에 숙소로 돌아오는 순서 중 숙소 도착이 가장 이른 것 (같으면 앞에 놓인 장소를 먼저).
-	 * 하루 장소가 적어(하루 최대 수) 가지치기한 완전 탐색으로 찾는다. 없으면 null, 장소가 없으면 빈 목록이다.
+	 * 담은 음식점을 동선이 가장 가까운 날의 빈 식사 자리에 넣는다. 맞는 식사 자리가 없으면 보통 장소처럼 들를 수 있는 앞 날짜에 넣고,
+	 * 그런 날도 없으면 넣지 않는다.
 	 */
-	private List<Visit> bestOrder(LatLng stay, LocalDate date, List<Stop> stops) {
-		if (stops.isEmpty()) {
-			return List.of();
+	private void seatSelected(LatLng stay, List<LocalDate> dates, List<List<Slot>> days, Stop restaurant,
+			Map<Long, UnscheduledReason> unscheduled) {
+		List<Slot> best = null;
+		int bestDay = -1;
+		double bestDistance = Double.POSITIVE_INFINITY;
+		for (int d = 0; d < days.size(); d++) {
+			List<Slot> day = days.get(d);
+			double distance = distance(centroid(stops(day), stay), restaurant.location());
+			for (int i = 0; i < day.size() && distance < bestDistance; i++) {
+				if (!day.get(i).isReserved()) {
+					continue;
+				}
+				List<Slot> seated = new ArrayList<>(day);
+				seated.set(i, new Slot(restaurant, day.get(i).meal()));
+				List<Slot> order = timeline.bestOrder(stay, dates.get(d), seated);
+				if (order != null) {
+					best = order;
+					bestDay = d;
+					bestDistance = distance;
+				}
+			}
 		}
-		OrderSearch search = new OrderSearch(date, stops, travelMinutes(stay, stops),
-				OpeningHours.minutes(properties.dayEnd()));
-		search.visit(0, 0, stops.size(), OpeningHours.minutes(properties.dayStart()));
-		if (search.bestOrder == null) {
-			return null;
+		for (int d = 0; best == null && d < days.size(); d++) {
+			if (days.get(d).stream().filter(slot -> slot.meal() == null).count() < candidateProperties.maxPerDay()) {
+				List<Slot> visited = new ArrayList<>(days.get(d));
+				visited.add(Slot.of(restaurant));
+				best = timeline.bestOrder(stay, dates.get(d), visited);
+				bestDay = d;
+			}
 		}
-		List<Visit> visits = new ArrayList<>();
-		for (int i = 0; i < stops.size(); i++) {
-			Stop stop = stops.get(search.bestOrder[i]);
-			visits.add(new Visit(stop, search.bestArrive[i], search.bestArrive[i] + stop.stayMinutes()));
+		if (best == null) {
+			unscheduled.put(restaurant.placeId(), UnscheduledReason.NOT_ENOUGH_TIME);
+		} else {
+			days.set(bestDay, best);
 		}
-		return visits;
 	}
 
-	/** 지점 사이 이동시간(분). 위치 0~n-1은 장소, n은 숙소다 */
-	private int[][] travelMinutes(LatLng stay, List<Stop> stops) {
-		int n = stops.size();
-		int[][] minutes = new int[n + 1][n + 1];
-		for (int from = 0; from <= n; from++) {
-			for (int to = 0; to <= n; to++) {
-				if (from != to) {
-					LatLng a = from == n ? stay : stops.get(from).location();
-					LatLng b = to == n ? stay : stops.get(to).location();
-					minutes[from][to] = legRouter.route(a, b).durationMinutes();
-				}
-			}
-		}
-		return minutes;
-	}
-
-	/** 방문 순서 깊이 우선 탐색. 지금까지 가장 이른 숙소 도착보다 늦게 떠나는 가지는 버린다 */
-	private static final class OrderSearch {
-
-		private final LocalDate date;
-		private final List<Stop> stops;
-		private final int[][] travel;
-		private final int dayEnd;
-		private final int[] order;
-		private final int[] arrive;
-		private int bestReturn = Integer.MAX_VALUE;
-		private int[] bestOrder;
-		private int[] bestArrive;
-
-		private OrderSearch(LocalDate date, List<Stop> stops, int[][] travel, int dayEnd) {
-			this.date = date;
-			this.stops = stops;
-			this.travel = travel;
-			this.dayEnd = dayEnd;
-			this.order = new int[stops.size()];
-			this.arrive = new int[stops.size()];
-		}
-
-		/** depth번째 방문을 고른다. used는 고른 장소 비트, last는 지금 위치(숙소면 장소 수), cursor는 지금 시각 */
-		private void visit(int depth, int used, int last, int cursor) {
-			int home = stops.size();
-			if (depth == home) {
-				int back = cursor + travel[last][home];
-				if (back <= dayEnd && back < bestReturn) {
-					bestReturn = back;
-					bestOrder = order.clone();
-					bestArrive = arrive.clone();
-				}
-				return;
-			}
-			for (int next = 0; next < home; next++) {
-				if ((used & (1 << next)) != 0) {
-					continue;
-				}
-				Stop stop = stops.get(next);
-				Integer start = stop.hours().earliestStart(date, cursor + travel[last][next], stop.stayMinutes());
-				if (start == null) {
-					continue;
-				}
-				int depart = start + stop.stayMinutes();
-				if (depart > dayEnd || depart >= bestReturn) {
-					continue;
-				}
-				order[depth] = next;
-				arrive[depth] = start;
-				visit(depth + 1, used | (1 << next), next, depart);
-			}
-		}
+	private static List<Stop> stops(List<Slot> day) {
+		return day.stream().filter(slot -> !slot.isReserved()).map(Slot::stop).toList();
 	}
 
 	// --- 좌표
