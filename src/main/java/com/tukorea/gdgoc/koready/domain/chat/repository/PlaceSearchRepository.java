@@ -1,0 +1,78 @@
+package com.tukorea.gdgoc.koready.domain.chat.repository;
+
+import com.tukorea.gdgoc.koready.domain.chat.config.ChatSearchProperties;
+import com.tukorea.gdgoc.koready.domain.place.repository.PlaceSql;
+import java.time.LocalDate;
+import java.util.Arrays;
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 챗봇 장소 검색 SQL. 임베딩이 가까운 장소에, 질문의 드문 낱말이 글에 그대로 들어 있는 장소를 더한다.
+ * 임베딩만으로는 "휠체어"처럼 글에 한 번 나오는 조건을 놓친다. 장소가 수천 곳이라 벡터 인덱스 없이 모두 잰다.
+ */
+@Repository
+@RequiredArgsConstructor
+public class PlaceSearchRepository {
+
+	/**
+	 * 낱말은 글에 나오는 가장 긴 앞부분으로 찾는다 ("반려견과" → "반려견"). 띄어쓰기와 대소문자는 무시한다.
+	 */
+	private static final String SEARCH = """
+			WITH scoped AS MATERIALIZED (
+			  SELECT e.place_id, e.content, lower(regexp_replace(e.content, '\\s', '', 'g')) AS squeezed,
+			         e.embedding <=> CAST(:embedding AS vector) AS distance
+			  FROM place_embeddings e JOIN places p ON p.id = e.place_id
+			  WHERE %s
+			),
+			prefixes AS (
+			  SELECT DISTINCT word, left(word, n) AS prefix
+			  FROM unnest(CAST(:words AS text[])) AS word, generate_series(2, length(word)) AS n
+			),
+			counted AS (
+			  SELECT x.word, x.prefix, count(*) AS places
+			  FROM prefixes x JOIN scoped s ON strpos(s.squeezed, x.prefix) > 0
+			  GROUP BY x.word, x.prefix
+			),
+			longest AS (SELECT DISTINCT ON (word) prefix, places FROM counted ORDER BY word, length(prefix) DESC),
+			semantic AS (SELECT place_id, content, distance FROM scoped ORDER BY distance, place_id LIMIT :semanticLimit),
+			by_word AS (
+			  SELECT s.place_id, s.content, s.distance FROM scoped s
+			  WHERE EXISTS (SELECT 1 FROM longest l
+			                WHERE l.places <= :rareWordMaxPlaces AND strpos(s.squeezed, l.prefix) > 0)
+			    AND NOT EXISTS (SELECT 1 FROM semantic m WHERE m.place_id = s.place_id)
+			  ORDER BY s.distance, s.place_id LIMIT :wordLimit
+			)
+			SELECT place_id, content FROM (SELECT * FROM semantic UNION ALL SELECT * FROM by_word) found
+			ORDER BY distance, place_id
+			""".formatted(PlaceSql.CANDIDATE_SCOPE);
+
+	private final NamedParameterJdbcTemplate jdbc;
+	private final ChatSearchProperties properties;
+
+	/**
+	 * 질문에 맞을 만한 장소를 뜻이 가까운 순서로. 추천할 수 없는 장소(숙박·제외 분류·기간이 안 맞는 행사)는 빠진다.
+	 *
+	 * @param embedding 질문의 임베딩
+	 * @param words 질문의 낱말 (소문자)
+	 */
+	public List<PlaceDocument> search(float[] embedding, List<String> words, LocalDate startDate, LocalDate endDate) {
+		MapSqlParameterSource params = new MapSqlParameterSource()
+				.addValue("embedding", Arrays.toString(embedding))
+				.addValue("words", words.toArray(String[]::new))
+				.addValue("startDate", startDate)
+				.addValue("endDate", endDate)
+				.addValue("semanticLimit", properties.semanticLimit())
+				.addValue("wordLimit", properties.wordLimit())
+				.addValue("rareWordMaxPlaces", properties.rareWordMaxPlaces());
+		return jdbc.query(SEARCH, params,
+				(rs, rowNum) -> new PlaceDocument(rs.getLong("place_id"), rs.getString("content")));
+	}
+
+	/** 장소와, 임베딩한 장소 글(이름·분류·구·소개·메뉴) */
+	public record PlaceDocument(long placeId, String content) {
+	}
+}
