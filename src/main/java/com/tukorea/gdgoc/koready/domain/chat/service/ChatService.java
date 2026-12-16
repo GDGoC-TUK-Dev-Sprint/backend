@@ -27,6 +27,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -37,6 +38,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -44,6 +46,7 @@ import org.springframework.stereotype.Service;
  * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함은 서버가 채운다. 후보에 없는 번호는 버린다.
  * LLM을 기다리는 동안 DB 연결을 잡지 않게 이 클래스에는 트랜잭션을 두지 않는다 ({@code spring.jpa.open-in-view}도 끈다).
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ChatService {
@@ -85,11 +88,20 @@ public class ChatService {
 		List<RecommendedPlace> recommended = recommended(answer, places, trip, now);
 
 		UUID conversationId = request.conversationId() == null ? UUID.randomUUID() : request.conversationId();
-		chatMessages.save(new ChatMessage(users.getReferenceById(userId), conversationId, request.message(),
-				answer.reply(), recommended.stream().map(place -> place.place().placeId()).toList()));
+		save(new ChatMessage(users.getReferenceById(userId), conversationId, request.message(), answer.reply(),
+				recommended.stream().map(place -> place.place().placeId()).toList()));
 		return new ChatMessageResponse(conversationId, answer.reply(), recommended,
 				answer.suggestedQuestions().stream().limit(ChatPrompt.SUGGESTED_QUESTIONS).toList(),
 				SeoulTime.of(clock.instant()));
+	}
+
+	/** 저장하지 못해도 이미 받은 답은 준다 (다음 질문에서 이 대화를 모를 뿐이다) */
+	private void save(ChatMessage message) {
+		try {
+			chatMessages.save(message);
+		} catch (RuntimeException e) {
+			log.warn("챗봇 대화를 저장하지 못했습니다: {}", e.getClass().getSimpleName());
+		}
 	}
 
 	/**
@@ -99,11 +111,14 @@ public class ChatService {
 	private List<PlaceDocument> documents(String question, List<ChatMessage> history, ChatTrip trip, LocalDate today) {
 		LocalDate startDate = trip == null ? today : latest(today, trip.trip().startDate());
 		LocalDate endDate = trip == null ? today : latest(startDate, trip.trip().endDate());
-		List<PlaceDocument> found = placeSearchService.search(question, startDate, endDate);
-		Set<Long> others = new HashSet<>(trip == null ? Set.of() : trip.placeIds());
-		history.forEach(message -> others.addAll(message.getPlaceIds()));
-		found.forEach(document -> others.remove(document.placeId()));
-		return Stream.concat(found.stream(), placeSearchService.find(others).stream()).toList();
+		return Stream.of(
+				placeSearchService.search(question, startDate, endDate),
+				placeSearchService.searchHistory(history, startDate, endDate),
+				trip == null ? List.<PlaceDocument>of() : placeSearchService.find(trip.placeIds()))
+				.flatMap(List::stream)
+				.collect(Collectors.toMap(PlaceDocument::placeId, Function.identity(), (first, same) -> first,
+						LinkedHashMap::new))
+				.values().stream().toList();
 	}
 
 	private static LocalDate latest(LocalDate a, LocalDate b) {
