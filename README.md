@@ -10,7 +10,7 @@
 |------|------|
 | Language | Java 21 |
 | Framework | Spring Boot 4.1.1 |
-| DB | PostgreSQL + PostGIS (로컬은 Docker) |
+| DB | PostgreSQL + PostGIS + pgvector (로컬은 Docker) |
 | Cache | Redis (TourAPI 응답 캐싱) |
 | ORM | Spring Data JPA |
 | Build | Gradle |
@@ -27,14 +27,14 @@
 ### 요구사항
 
 - Java 21
-- Docker Desktop (로컬 DB: PostgreSQL + PostGIS)
+- Docker Desktop (로컬 DB: PostgreSQL + PostGIS + pgvector)
 
 ### 로컬 DB
 
 장소·통계 데이터는 팀에서 나눠 주는 덤프 파일로 받는다. 원본 파일이나 API 키는 필요 없다.
 
 1. Docker Desktop을 설치하고 켠다
-2. 이미지를 받는다: `docker compose pull`
+2. 이미지를 만든다: `docker compose build` (PostGIS 이미지에 pgvector를 더한다)
 3. 덤프 파일(`koready-YYYYMMDD.sql.gz`)을 `db/init/`에 넣는다. 한 번에 하나만 둔다
 4. `docker compose up -d`. 볼륨이 비어 있는 첫 실행 때 PostGIS 확장을 만들고 덤프를 자동으로 복원한다. `docker compose ps`에서 `healthy`가 되면 끝이다
 
@@ -52,7 +52,7 @@ docker compose up -d
 
 5432 포트를 이미 쓰고 있으면 환경변수 `DB_PORT`(예: `5433`)를 두고 띄운다. compose와 Spring이 같은 변수를 읽는다. 비밀번호는 `DB_PASSWORD`로 바꿀 수 있다.
 
-덤프에 들어 있는 테이블은 장소(`place_classes`, `places`, `place_opening_hours`, `place_fees`, `place_signals`)와 데이터랩 통계(`datalab_*` 4개)다. 사용자·여행 등 나머지 테이블은 `bootRun` 때 JPA가 만든다. `place_classes.excluded`가 `true`인 분류의 장소는 추천·장소 검색에서 뺀다.
+덤프에 들어 있는 테이블은 장소(`place_classes`, `places`, `place_opening_hours`, `place_fees`, `place_signals`)와 데이터랩 통계(`datalab_*` 4개)다. 사용자·여행 등 나머지 테이블은 `bootRun` 때 JPA가 만들고, 장소 임베딩(`place_embeddings`)은 `schema.sql`이 만든다. `place_classes.excluded`가 `true`인 분류의 장소는 추천·장소 검색에서 뺀다.
 
 ### 실행
 
