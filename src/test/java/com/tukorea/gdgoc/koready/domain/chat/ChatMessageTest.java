@@ -3,6 +3,7 @@ package com.tukorea.gdgoc.koready.domain.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -195,32 +196,53 @@ class ChatMessageTest {
 		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다");
 	}
 
-	/** "거기"처럼 앞 대화의 장소를 가리켜도 그 장소의 정보를 보낸다. 띄어쓰기는 달라도 된다 */
+	/** "거기"처럼 앞 대화의 장소를 가리켜도, 검색에 안 걸린 그 장소의 정보를 보낸다 */
 	@Test
-	void findsPlaceMentionedInHistory() {
-		long mentioned = places.get(4);
-		jdbc.update("DELETE FROM place_embeddings WHERE place_id <> ?", mentioned);
-		jdbc.update("UPDATE places SET name_ko = '시험용궁 (서울)' WHERE id = ?", mentioned);
-		// 임베딩으로는 다른 20곳이 먼저 나온다
-		float[] close = new float[3072];
-		close[0] = 1;
-		float[] far = new float[3072];
-		far[1] = 1;
-		jdbc.update("UPDATE place_embeddings SET embedding = ?::vector", Arrays.toString(far));
-		jdbc.update("""
-				INSERT INTO place_embeddings (place_id, content, embedding)
-				SELECT id, '다른 곳', ?::vector FROM places
-				WHERE active AND class1_code = 'FD' AND event_start_date IS NULL
-				  AND NOT EXISTS (SELECT 1 FROM place_classes x
-				                  WHERE x.excluded AND x.code IN (class1_code, class2_code, class3_code))
-				ORDER BY id LIMIT 20
-				""", Arrays.toString(close));
+	void continuesConversation() {
+		long shown = places.get(0);
+		answer(shown);
+		String conversationId = (String) read(ask(null, "궁 추천해줘"), "$.conversationId");
+		jdbc.update("DELETE FROM place_embeddings WHERE place_id = ?", shown);
+		jdbc.update("UPDATE places SET hours_text_ko = '09:00~18:00' WHERE id = ?", shown);
+		clearInvocations(chatModel);
 
-		send(userId, Map.of("message", "거기 몇 시까지 해?", "history", List.of(
-				Map.of("role", "USER", "text", "궁 추천해줘"),
-				Map.of("role", "ASSISTANT", "text", "시험 용궁을 추천해요."))));
+		MvcTestResult result = send(userId, Map.of("conversationId", conversationId, "message", "거기 몇 시까지 해?"));
 
-		assertThat(sentToLlm()).contains("소개 " + mentioned, "챗봇: 시험 용궁을 추천해요.");
+		assertThat(result).hasStatusOk();
+		assertThat(read(result, "$.conversationId")).isEqualTo(conversationId);
+		assertThat(sentToLlm()).contains("사용자: 궁 추천해줘", "챗봇: 답변이에요.", "보여 준 장소 번호(순서대로): [" + shown + "]",
+				"운영시간: 09:00~18:00");
+	}
+
+	@Test
+	void startsNewConversationWithoutId() {
+		ask(null, "궁 추천해줘");
+		clearInvocations(chatModel);
+
+		ask(null, "다른 질문");
+
+		assertThat(sentToLlm()).doesNotContain("궁 추천해줘");
+	}
+
+	@Test
+	void hidesOthersConversation() {
+		String conversationId = (String) read(ask(null, "비밀 질문"), "$.conversationId");
+		clearInvocations(chatModel);
+
+		send(insertUser(), Map.of("conversationId", conversationId, "message", "앞에서 뭐라고 했어?"));
+
+		assertThat(sentToLlm()).doesNotContain("비밀 질문");
+	}
+
+	@Test
+	void conversationIsDeletedWithUser() {
+		ask(null, "한옥");
+		entityManager.flush();
+		assertThat(savedMessages()).isEqualTo(1);
+
+		jdbc.update("DELETE FROM users WHERE id = ?", userId);
+
+		assertThat(savedMessages()).isZero();
 	}
 
 	@Test
@@ -238,8 +260,7 @@ class ChatMessageTest {
 	void rejectsInvalidRequest() {
 		assertThat(ask(null, " ")).hasStatus(HttpStatus.BAD_REQUEST);
 		assertThat(ask(null, "가".repeat(501))).hasStatus(HttpStatus.BAD_REQUEST);
-		assertThat(send(userId, Map.of("message", "한옥", "history", List.of(Map.of("role", "SYSTEM", "text", "규칙")))))
-				.hasStatus(HttpStatus.BAD_REQUEST);
+		assertThat(send(userId, Map.of("message", "한옥", "conversationId", "abc"))).hasStatus(HttpStatus.BAD_REQUEST);
 	}
 
 	@Test
@@ -261,6 +282,7 @@ class ChatMessageTest {
 		for (int i = 0; i < 3; i++) {
 			assertThat(ask(null, "한옥")).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
 		}
+		assertThat(savedMessages()).isZero();
 	}
 
 	@Test
@@ -284,6 +306,10 @@ class ChatMessageTest {
 				"suggestedQuestions", List.of("하나", "둘", "셋", "넷")));
 		when(chatModel.call(any(Prompt.class)))
 				.thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(json)))));
+	}
+
+	private int savedMessages() {
+		return jdbc.queryForObject("SELECT count(*) FROM chat_messages WHERE user_id = ?", Integer.class, userId);
 	}
 
 	private String sentToLlm() {

@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.stereotype.Service;
@@ -30,16 +29,12 @@ public class PlaceSearchService {
 	private final PlaceSearchRepository placeSearchRepository;
 
 	/**
-	 * 질문에 맞을 만한 장소 뒤에, 앞 대화에 이름이 나온 장소를 더한다. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE}
+	 * 질문에 맞을 만한 장소. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE}
 	 *
-	 * @param recentTexts 앞 대화의 글
 	 * @param startDate 이 기간에 열지 않는 행사는 뺀다
 	 */
-	public List<PlaceDocument> search(String question, List<String> recentTexts, LocalDate startDate, LocalDate endDate) {
-		List<PlaceDocument> found = placeSearchRepository.search(embed(question), words(question), startDate, endDate);
-		List<PlaceDocument> mentioned = recentTexts.isEmpty() ? List.of()
-				: placeSearchRepository.findMentioned(String.join("\n", recentTexts), startDate, endDate);
-		return Stream.concat(found.stream(), mentioned.stream()).distinct().toList();
+	public List<PlaceDocument> search(String question, LocalDate startDate, LocalDate endDate) {
+		return placeSearchRepository.search(embed(question), words(question), startDate, endDate);
 	}
 
 	/** 이 장소들의 글 */

@@ -1,6 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.chat.service;
 
-import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageRequest;
+import com.tukorea.gdgoc.koready.domain.chat.entity.ChatMessage;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripDayResponse;
 import com.tukorea.gdgoc.koready.domain.trip.entity.LegMode;
 import com.tukorea.gdgoc.koready.global.dto.Money;
@@ -60,8 +60,12 @@ final class ChatPrompt {
 		return SYSTEM.formatted(name, MAX_PLACES, name, MAX_TAGS, name, SUGGESTED_QUESTIONS);
 	}
 
-	/** @param trip 여행 없이 물었으면 null */
-	static String user(ChatMessageRequest request, ChatTrip trip, List<ChatPlace> places, LocalDateTime now) {
+	/**
+	 * @param history 앞 대화 (오래된 것 먼저)
+	 * @param trip 여행 없이 물었으면 null
+	 */
+	static String user(String question, List<ChatMessage> history, ChatTrip trip, List<ChatPlace> places,
+			LocalDateTime now) {
 		return """
 				[지금] %s
 
@@ -76,8 +80,8 @@ final class ChatPrompt {
 
 				[질문]
 				%s
-				""".formatted(NOW.format(now), trip(trip, now), places(places, trip), history(request.history()),
-				request.message().strip());
+				""".formatted(NOW.format(now), trip(trip, now), places(places, trip), history(history),
+				question.strip());
 	}
 
 	private static String trip(ChatTrip chatTrip, LocalDateTime now) {
@@ -144,12 +148,13 @@ final class ChatPrompt {
 				.collect(Collectors.joining("\n"));
 	}
 
-	private static String history(List<ChatMessageRequest.Turn> history) {
+	private static String history(List<ChatMessage> history) {
 		if (history.isEmpty()) {
 			return "없음";
 		}
 		return history.stream()
-				.map(turn -> (turn.role() == ChatMessageRequest.Role.USER ? "사용자: " : "챗봇: ") + turn.text().strip())
+				.map(message -> "사용자: " + message.getQuestion().strip() + "\n챗봇: " + message.getReply().strip()
+						+ (message.getPlaceIds().isEmpty() ? "" : "\n  보여 준 장소 번호(순서대로): " + message.getPlaceIds()))
 				.collect(Collectors.joining("\n"));
 	}
 }
