@@ -1,6 +1,7 @@
 package com.tukorea.gdgoc.koready.domain.trip.service;
 
 import com.tukorea.gdgoc.koready.domain.candidate.config.CandidateProperties;
+import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
 import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceOpeningHourRepository;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceRepository;
@@ -115,7 +116,7 @@ public class RouteService {
 		List<RouteResponse.Unscheduled> unscheduled = new ArrayList<>();
 		for (Map.Entry<Long, UnscheduledReason> entry : plan.unscheduled().entrySet()) {
 			Place place = placesById.get(entry.getKey());
-			unscheduled.add(new RouteResponse.Unscheduled(TripDayAssembler.placeSummary(place, language), entry.getValue()));
+			unscheduled.add(new RouteResponse.Unscheduled(PlaceSummary.of(place, language), entry.getValue()));
 		}
 		return new RouteResponse(tripService.toResponse(trip, language, currency), dayResponses, unscheduled);
 	}

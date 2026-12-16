@@ -1,7 +1,9 @@
 package com.tukorea.gdgoc.koready.domain.place.dto;
 
+import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.global.dto.Code;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
+import com.tukorea.gdgoc.koready.global.web.Language;
 import java.util.Locale;
 
 /**
@@ -14,6 +16,18 @@ import java.util.Locale;
  */
 public record PlaceSummary(Long placeId, String name, String nameKo, Code category, Code classification, Image image,
 		LatLng location) {
+
+	/** 분류를 지연 로딩하므로 트랜잭션 안에서 부른다 */
+	public static PlaceSummary of(Place place, Language language) {
+		return new PlaceSummary(
+				place.getId(),
+				language.pick(place.getNameKo(), place.getNameEn()),
+				place.getNameKo(),
+				new Code(place.getClass1Code(), language.pick(place.getClass1().getNameKo(), place.getClass1().getNameEn())),
+				new Code(place.getClass3Code(), language.pick(place.getClass3().getNameKo(), place.getClass3().getNameEn())),
+				Image.of(place.getImageUrl(), place.getThumbnailUrl(), place.getImageLicense()),
+				LatLng.from(place.getLocation()));
+	}
 
 	/**
 	 * TourAPI 사진. {@code license}가 {@code TYPE3}이면 변경 금지다 (자르거나 글자·필터를 합성하지 않는다).
