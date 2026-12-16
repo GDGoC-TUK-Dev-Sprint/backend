@@ -5,6 +5,8 @@ import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageResponse;
 import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageResponse.RecommendedPlace;
 import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageResponse.Reference;
 import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageResponse.ReferenceType;
+import com.tukorea.gdgoc.koready.domain.chat.entity.ChatMessage;
+import com.tukorea.gdgoc.koready.domain.chat.repository.ChatMessageRepository;
 import com.tukorea.gdgoc.koready.domain.chat.repository.PlaceSearchRepository.PlaceDocument;
 import com.tukorea.gdgoc.koready.domain.exchange.service.ExchangeService;
 import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
@@ -15,6 +17,7 @@ import com.tukorea.gdgoc.koready.domain.trip.service.EstimatedLegRouter;
 import com.tukorea.gdgoc.koready.domain.trip.service.LegRoute;
 import com.tukorea.gdgoc.koready.domain.trip.service.TripDayService;
 import com.tukorea.gdgoc.koready.domain.trip.service.TripService;
+import com.tukorea.gdgoc.koready.domain.user.repository.UserRepository;
 import com.tukorea.gdgoc.koready.global.dto.DisplayCurrency;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
 import com.tukorea.gdgoc.koready.global.util.SeoulTime;
@@ -24,15 +27,18 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
@@ -40,6 +46,7 @@ import org.springframework.stereotype.Service;
  * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함은 서버가 채운다. 후보에 없는 번호는 버린다.
  * LLM을 기다리는 동안 DB 연결을 잡지 않게 이 클래스에는 트랜잭션을 두지 않는다 ({@code spring.jpa.open-in-view}도 끈다).
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ChatService {
@@ -51,6 +58,8 @@ public class ChatService {
 	private final ChatPlaceReader placeReader;
 	private final EstimatedLegRouter legRouter;
 	private final LlmClient llmClient;
+	private final ChatMessageRepository chatMessages;
+	private final UserRepository users;
 	private final ChatDailyLimit dailyLimit;
 	private final Clock clock;
 
@@ -61,35 +70,55 @@ public class ChatService {
 		dailyLimit.count(userId);
 
 		try {
-			return answer(request, trip, language);
+			return answer(userId, request, trip, language);
 		} catch (RuntimeException e) {
 			dailyLimit.cancel(userId);
 			throw e;
 		}
 	}
 
-	private ChatMessageResponse answer(ChatMessageRequest request, ChatTrip trip, Language language) {
+	private ChatMessageResponse answer(Long userId, ChatMessageRequest request, ChatTrip trip, Language language) {
 		LocalDateTime now = LocalDateTime.now(clock);
-		List<ChatPlace> places = placeReader.read(documents(request, trip, now.toLocalDate()), language, now);
-		ChatAnswer answer = llmClient.ask(ChatPrompt.system(language), ChatPrompt.user(request, trip, places, now),
-				ChatAnswer.class);
+		List<ChatMessage> history = request.conversationId() == null ? List.of()
+				: chatMessages.findTop5ByUserIdAndConversationIdOrderByIdDesc(userId, request.conversationId()).reversed();
+		List<ChatPlace> places = placeReader.read(documents(request.message(), history, trip, now.toLocalDate()),
+				language, now);
+		ChatAnswer answer = llmClient.ask(ChatPrompt.system(language),
+				ChatPrompt.user(request.message(), history, trip, places, now), ChatAnswer.class);
+		List<RecommendedPlace> recommended = recommended(answer, places, trip, now);
 
-		return new ChatMessageResponse(answer.reply(), recommended(answer, places, trip, now),
+		UUID conversationId = request.conversationId() == null ? UUID.randomUUID() : request.conversationId();
+		save(new ChatMessage(users.getReferenceById(userId), conversationId, request.message(), answer.reply(),
+				recommended.stream().map(place -> place.place().placeId()).toList()));
+		return new ChatMessageResponse(conversationId, answer.reply(), recommended,
 				answer.suggestedQuestions().stream().limit(ChatPrompt.SUGGESTED_QUESTIONS).toList(),
 				SeoulTime.of(clock.instant()));
 	}
 
-	/** 질문에 맞을 만한 장소와 내 일정의 장소. 행사는 남은 여행 기간에 여는 것만 찾는다 (여행이 없거나 끝났으면 오늘) */
-	private List<PlaceDocument> documents(ChatMessageRequest request, ChatTrip trip, LocalDate today) {
-		if (trip == null) {
-			return placeSearchService.search(request.message(), recentTexts(request), today, today);
+	/** 저장하지 못해도 이미 받은 답은 준다 (다음 질문에서 이 대화를 모를 뿐이다) */
+	private void save(ChatMessage message) {
+		try {
+			chatMessages.save(message);
+		} catch (RuntimeException e) {
+			log.warn("챗봇 대화를 저장하지 못했습니다: {}", e.getClass().getSimpleName());
 		}
-		LocalDate startDate = latest(today, trip.trip().startDate());
-		List<PlaceDocument> found = placeSearchService.search(request.message(), recentTexts(request), startDate,
-				latest(startDate, trip.trip().endDate()));
-		Set<Long> others = trip.placeIds();
-		found.forEach(document -> others.remove(document.placeId()));
-		return Stream.concat(found.stream(), placeSearchService.find(others).stream()).toList();
+	}
+
+	/**
+	 * 질문에 맞을 만한 장소, 앞 대화에서 보여 준 장소("거기 몇 시까지 해?"), 내 일정의 장소.
+	 * 행사는 남은 여행 기간에 여는 것만 찾는다 (여행이 없거나 끝났으면 오늘).
+	 */
+	private List<PlaceDocument> documents(String question, List<ChatMessage> history, ChatTrip trip, LocalDate today) {
+		LocalDate startDate = trip == null ? today : latest(today, trip.trip().startDate());
+		LocalDate endDate = trip == null ? today : latest(startDate, trip.trip().endDate());
+		return Stream.of(
+				placeSearchService.search(question, startDate, endDate),
+				placeSearchService.searchHistory(history, startDate, endDate),
+				trip == null ? List.<PlaceDocument>of() : placeSearchService.find(trip.placeIds()))
+				.flatMap(List::stream)
+				.collect(Collectors.toMap(PlaceDocument::placeId, Function.identity(), (first, same) -> first,
+						LinkedHashMap::new))
+				.values().stream().toList();
 	}
 
 	private static LocalDate latest(LocalDate a, LocalDate b) {
@@ -105,14 +134,6 @@ public class ChatService {
 						.mapToObj(day -> tripDayService.getDay(userId, tripId, day, language, shown))
 						.toList();
 		return new ChatTrip(trip, days);
-	}
-
-	/** "거기 몇 시까지 해?"처럼 앞 대화의 장소를 가리키는 질문에 쓸 마지막 질문과 답 */
-	private static List<String> recentTexts(ChatMessageRequest request) {
-		List<ChatMessageRequest.Turn> history = request.history();
-		return history.subList(Math.max(0, history.size() - 2), history.size()).stream()
-				.map(ChatMessageRequest.Turn::text)
-				.toList();
 	}
 
 	private List<RecommendedPlace> recommended(ChatAnswer answer, List<ChatPlace> places, ChatTrip trip,

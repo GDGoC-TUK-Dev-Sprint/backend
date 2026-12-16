@@ -1,5 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.chat.service;
 
+import com.tukorea.gdgoc.koready.domain.chat.entity.ChatMessage;
 import com.tukorea.gdgoc.koready.domain.chat.repository.PlaceSearchRepository;
 import com.tukorea.gdgoc.koready.domain.chat.repository.PlaceSearchRepository.PlaceDocument;
 import com.tukorea.gdgoc.koready.global.exception.ApiException;
@@ -8,8 +9,10 @@ import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.embedding.EmbeddingModel;
@@ -30,16 +33,25 @@ public class PlaceSearchService {
 	private final PlaceSearchRepository placeSearchRepository;
 
 	/**
-	 * 질문에 맞을 만한 장소 뒤에, 앞 대화에 이름이 나온 장소를 더한다. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE}
+	 * 질문에 맞을 만한 장소. 임베딩을 받지 못하면 {@code 503 LLM_UNAVAILABLE}
 	 *
-	 * @param recentTexts 앞 대화의 글
 	 * @param startDate 이 기간에 열지 않는 행사는 뺀다
 	 */
-	public List<PlaceDocument> search(String question, List<String> recentTexts, LocalDate startDate, LocalDate endDate) {
-		List<PlaceDocument> found = placeSearchRepository.search(embed(question), words(question), startDate, endDate);
-		List<PlaceDocument> mentioned = recentTexts.isEmpty() ? List.of()
-				: placeSearchRepository.findMentioned(String.join("\n", recentTexts), startDate, endDate);
-		return Stream.concat(found.stream(), mentioned.stream()).distinct().toList();
+	public List<PlaceDocument> search(String question, LocalDate startDate, LocalDate endDate) {
+		return placeSearchRepository.search(embed(question), words(question), startDate, endDate);
+	}
+
+	/** 앞 대화의 장소: 카드로 보여 준 곳과, 마지막 질문과 답에 이름만 나온 곳 */
+	List<PlaceDocument> searchHistory(List<ChatMessage> history, LocalDate startDate, LocalDate endDate) {
+		if (history.isEmpty()) {
+			return List.of();
+		}
+		Set<Long> shown = history.stream().flatMap(message -> message.getPlaceIds().stream()).collect(Collectors.toSet());
+		ChatMessage last = history.getLast();
+		return Stream.concat(
+				placeSearchRepository.findRecommendable(shown, startDate, endDate).stream(),
+				placeSearchRepository.findMentioned(last.getQuestion() + "\n" + last.getReply(), startDate, endDate).stream())
+				.toList();
 	}
 
 	/** 이 장소들의 글 */

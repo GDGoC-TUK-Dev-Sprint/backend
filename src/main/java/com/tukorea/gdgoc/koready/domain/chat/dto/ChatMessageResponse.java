@@ -3,15 +3,17 @@ package com.tukorea.gdgoc.koready.domain.chat.dto;
 import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 챗봇 답변.
  *
+ * @param conversationId 이 대화의 ID. 다음 질문에 실어 보내면 대화가 이어진다
  * @param places 추천 장소 카드. 추천할 곳이 없으면 비어 있다
  * @param suggestedQuestions 이어서 물어볼 만한 질문
  */
-public record ChatMessageResponse(String reply, List<RecommendedPlace> places, List<String> suggestedQuestions,
-		OffsetDateTime answeredAt) {
+public record ChatMessageResponse(UUID conversationId, String reply, List<RecommendedPlace> places,
+		List<String> suggestedQuestions, OffsetDateTime answeredAt) {
 
 	/**
 	 * @param summary 한 줄 설명

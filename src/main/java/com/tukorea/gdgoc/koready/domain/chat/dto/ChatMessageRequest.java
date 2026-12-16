@@ -1,30 +1,16 @@
 package com.tukorea.gdgoc.koready.domain.chat.dto;
 
-import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
-import java.util.List;
+import java.util.UUID;
 
 /**
- * 챗봇 질문. 대화는 서버에 저장하지 않아 앱이 최근 대화를 함께 보낸다.
+ * 챗봇 질문.
  *
+ * @param conversationId 이어 갈 대화. 앞 응답에서 받은 값이고, 새 대화면 null
  * @param tripId 일정 맥락으로 쓸 내 여행. 없으면 일정 질문에는 답하지 못한다
- * @param history 최근 대화 (오래된 것 먼저). 없으면 null
  */
-public record ChatMessageRequest(
-		Long tripId,
-		@NotBlank @Size(max = 500) String message,
-		@Size(max = 10) List<@NotNull @Valid Turn> history) {
-
-	public ChatMessageRequest {
-		history = history == null ? List.of() : history;
-	}
-
-	public record Turn(@NotNull Role role, @NotBlank @Size(max = 2000) String text) {
-	}
-
-	public enum Role {
-		USER, ASSISTANT
-	}
+public record ChatMessageRequest(UUID conversationId, Long tripId,
+		@NotBlank @Size(max = 500) @Pattern(regexp = "[^\\x00]*", message = "쓸 수 없는 문자가 있습니다") String message) {
 }

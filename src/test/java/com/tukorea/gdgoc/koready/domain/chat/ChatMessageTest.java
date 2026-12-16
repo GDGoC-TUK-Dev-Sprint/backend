@@ -3,11 +3,14 @@ package com.tukorea.gdgoc.koready.domain.chat;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.jayway.jsonpath.JsonPath;
+import com.tukorea.gdgoc.koready.domain.chat.repository.ChatMessageRepository;
 import com.tukorea.gdgoc.koready.support.IntegrationTest;
 import jakarta.persistence.EntityManager;
 import java.nio.charset.StandardCharsets;
@@ -26,11 +29,13 @@ import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import tools.jackson.databind.json.JsonMapper;
@@ -60,6 +65,9 @@ class ChatMessageTest {
 
 	@MockitoBean
 	ChatModel chatModel;
+
+	@MockitoSpyBean
+	ChatMessageRepository chatMessages;
 
 	long userId;
 	List<Long> places;
@@ -195,18 +203,36 @@ class ChatMessageTest {
 		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다");
 	}
 
-	/** "거기"처럼 앞 대화의 장소를 가리켜도 그 장소의 정보를 보낸다. 띄어쓰기는 달라도 된다 */
+	/** "거기"처럼 앞 대화의 장소를 가리켜도, 검색에 안 걸린 그 장소의 정보를 보낸다 */
 	@Test
-	void findsPlaceMentionedInHistory() {
-		long mentioned = places.get(4);
-		jdbc.update("DELETE FROM place_embeddings WHERE place_id <> ?", mentioned);
-		jdbc.update("UPDATE places SET name_ko = '시험용궁 (서울)' WHERE id = ?", mentioned);
-		// 임베딩으로는 다른 20곳이 먼저 나온다
-		float[] close = new float[3072];
-		close[0] = 1;
+	void continuesConversation() {
+		long shown = places.get(0);
+		answer(shown);
+		String conversationId = (String) read(ask(null, "궁 추천해줘"), "$.conversationId");
+		jdbc.update("DELETE FROM place_embeddings WHERE place_id = ?", shown);
+		jdbc.update("UPDATE places SET hours_text_ko = '09:00~18:00' WHERE id = ?", shown);
+		clearInvocations(chatModel);
+
+		MvcTestResult result = send(userId, Map.of("conversationId", conversationId, "message", "거기 몇 시까지 해?"));
+
+		assertThat(result).hasStatusOk();
+		assertThat(read(result, "$.conversationId")).isEqualTo(conversationId);
+		assertThat(sentToLlm()).contains("사용자: 궁 추천해줘", "챗봇: 답변이에요.", "보여 준 장소 번호(순서대로): [" + shown + "]",
+				"운영시간: 09:00~18:00");
+	}
+
+	/** 카드 없이 답에 이름만 나온 장소도 찾는다. 이름의 괄호 설명과 띄어쓰기는 달라도 된다 */
+	@Test
+	void findsPlaceOnlyNamedInLastReply() {
+		long named = places.get(4);
+		jdbc.update("UPDATE places SET name_ko = '시험용궁 (서울)' WHERE id = ?", named);
+		long messageId = insertMessage("궁 추천해줘", "시험 용궁이 있어요.", "{}");
+		// 검색에는 먼저 나오는 다른 20곳만 걸린다
 		float[] far = new float[3072];
 		far[1] = 1;
 		jdbc.update("UPDATE place_embeddings SET embedding = ?::vector", Arrays.toString(far));
+		float[] close = new float[3072];
+		close[0] = 1;
 		jdbc.update("""
 				INSERT INTO place_embeddings (place_id, content, embedding)
 				SELECT id, '다른 곳', ?::vector FROM places
@@ -216,11 +242,67 @@ class ChatMessageTest {
 				ORDER BY id LIMIT 20
 				""", Arrays.toString(close));
 
-		send(userId, Map.of("message", "거기 몇 시까지 해?", "history", List.of(
-				Map.of("role", "USER", "text", "궁 추천해줘"),
-				Map.of("role", "ASSISTANT", "text", "시험 용궁을 추천해요."))));
+		send(userId, Map.of("conversationId", conversationOf(messageId), "message", "거기 몇 시까지 해?"));
 
-		assertThat(sentToLlm()).contains("소개 " + mentioned, "챗봇: 시험 용궁을 추천해요.");
+		assertThat(sentToLlm()).contains("소개 " + named);
+	}
+
+	/** 앞 대화에서 보여 준 행사가 그사이 끝났으면 다시 추천하지 않는다 */
+	@Test
+	void leavesOutShownEventThatEnded() {
+		long ended = places.get(0);
+		jdbc.update("UPDATE places SET event_start_date = '2026-10-01', event_end_date = '2026-10-31' WHERE id = ?", ended);
+		long messageId = insertMessage("축제 추천해줘", "축제예요.", "{" + ended + "}");
+		answer(ended, places.get(1));
+
+		MvcTestResult result = send(userId,
+				Map.of("conversationId", conversationOf(messageId), "message", "다른 축제도 추천해줘"));
+
+		assertThat(sentToLlm()).doesNotContain("소개 " + ended);
+		assertThat(ids(result)).containsExactly(places.get(1));
+	}
+
+	@Test
+	void answersEvenIfSavingFails() {
+		doThrow(new DataIntegrityViolationException("저장 실패")).when(chatMessages).save(any());
+
+		MvcTestResult result = ask(null, "한옥");
+
+		assertThat(result).hasStatusOk();
+		assertThat(read(result, "$.reply")).isEqualTo("답변이에요.");
+		ask(null, "둘");
+		assertThat(ask(null, "셋")).hasStatus(HttpStatus.TOO_MANY_REQUESTS);
+	}
+
+	@Test
+	void startsNewConversationWithoutId() {
+		ask(null, "궁 추천해줘");
+		clearInvocations(chatModel);
+
+		ask(null, "다른 질문");
+
+		assertThat(sentToLlm()).doesNotContain("궁 추천해줘");
+	}
+
+	@Test
+	void hidesOthersConversation() {
+		String conversationId = (String) read(ask(null, "비밀 질문"), "$.conversationId");
+		clearInvocations(chatModel);
+
+		send(insertUser(), Map.of("conversationId", conversationId, "message", "앞에서 뭐라고 했어?"));
+
+		assertThat(sentToLlm()).doesNotContain("비밀 질문");
+	}
+
+	@Test
+	void conversationIsDeletedWithUser() {
+		ask(null, "한옥");
+		entityManager.flush();
+		assertThat(savedMessages()).isEqualTo(1);
+
+		jdbc.update("DELETE FROM users WHERE id = ?", userId);
+
+		assertThat(savedMessages()).isZero();
 	}
 
 	@Test
@@ -237,9 +319,10 @@ class ChatMessageTest {
 	@Test
 	void rejectsInvalidRequest() {
 		assertThat(ask(null, " ")).hasStatus(HttpStatus.BAD_REQUEST);
+		assertThat(ask(null, "한옥\0")).hasStatus(HttpStatus.BAD_REQUEST);
+		assertThat(ask(null, "한옥\n카페")).hasStatusOk();
 		assertThat(ask(null, "가".repeat(501))).hasStatus(HttpStatus.BAD_REQUEST);
-		assertThat(send(userId, Map.of("message", "한옥", "history", List.of(Map.of("role", "SYSTEM", "text", "규칙")))))
-				.hasStatus(HttpStatus.BAD_REQUEST);
+		assertThat(send(userId, Map.of("message", "한옥", "conversationId", "abc"))).hasStatus(HttpStatus.BAD_REQUEST);
 	}
 
 	@Test
@@ -261,6 +344,7 @@ class ChatMessageTest {
 		for (int i = 0; i < 3; i++) {
 			assertThat(ask(null, "한옥")).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
 		}
+		assertThat(savedMessages()).isZero();
 	}
 
 	@Test
@@ -284,6 +368,21 @@ class ChatMessageTest {
 				"suggestedQuestions", List.of("하나", "둘", "셋", "넷")));
 		when(chatModel.call(any(Prompt.class)))
 				.thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage(json)))));
+	}
+
+	private long insertMessage(String question, String reply, String placeIds) {
+		return jdbc.queryForObject("""
+				INSERT INTO chat_messages (user_id, conversation_id, question, reply, place_ids, created_at)
+				VALUES (?, gen_random_uuid(), ?, ?, ?::bigint[], now()) RETURNING id
+				""", Long.class, userId, question, reply, placeIds);
+	}
+
+	private String conversationOf(long messageId) {
+		return jdbc.queryForObject("SELECT conversation_id::text FROM chat_messages WHERE id = ?", String.class, messageId);
+	}
+
+	private int savedMessages() {
+		return jdbc.queryForObject("SELECT count(*) FROM chat_messages WHERE user_id = ?", Integer.class, userId);
 	}
 
 	private String sentToLlm() {

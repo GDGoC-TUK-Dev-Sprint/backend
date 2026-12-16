@@ -68,8 +68,9 @@ public class PlaceSearchRepository {
 	private static final String BY_IDS = """
 			SELECT p.id AS place_id, coalesce(e.content, p.name_ko) AS content
 			FROM places p LEFT JOIN place_embeddings e ON e.place_id = p.id
-			WHERE p.id IN (:placeIds) ORDER BY p.id
+			WHERE p.id IN (:placeIds)
 			""";
+	private static final String RECOMMENDABLE_BY_IDS = BY_IDS + "  AND " + PlaceSql.CANDIDATE_SCOPE;
 
 	private static final RowMapper<PlaceDocument> DOCUMENT =
 			(rs, rowNum) -> new PlaceDocument(rs.getLong("place_id"), rs.getString("content"));
@@ -107,6 +108,15 @@ public class PlaceSearchRepository {
 	public List<PlaceDocument> findByPlaceIds(Collection<Long> placeIds) {
 		return placeIds.isEmpty() ? List.of()
 				: jdbc.query(BY_IDS, new MapSqlParameterSource("placeIds", placeIds), DOCUMENT);
+	}
+
+	/** 이 장소들 가운데 지금도 추천할 수 있는 곳. 그사이 사라진 장소와 기간이 안 맞는 행사는 빠진다 */
+	public List<PlaceDocument> findRecommendable(Collection<Long> placeIds, LocalDate startDate, LocalDate endDate) {
+		return placeIds.isEmpty() ? List.of()
+				: jdbc.query(RECOMMENDABLE_BY_IDS, new MapSqlParameterSource()
+						.addValue("placeIds", placeIds)
+						.addValue("startDate", startDate)
+						.addValue("endDate", endDate), DOCUMENT);
 	}
 
 	/** 장소와, 임베딩한 장소 글(이름·분류·구·소개·메뉴) */
