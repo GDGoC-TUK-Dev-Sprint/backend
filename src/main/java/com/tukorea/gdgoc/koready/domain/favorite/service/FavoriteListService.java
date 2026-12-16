@@ -4,9 +4,6 @@ import com.tukorea.gdgoc.koready.domain.favorite.dto.FavoriteItem;
 import com.tukorea.gdgoc.koready.domain.favorite.entity.Favorite;
 import com.tukorea.gdgoc.koready.domain.favorite.repository.FavoriteListRepository;
 import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
-import com.tukorea.gdgoc.koready.domain.place.entity.Place;
-import com.tukorea.gdgoc.koready.global.dto.Code;
-import com.tukorea.gdgoc.koready.global.dto.LatLng;
 import com.tukorea.gdgoc.koready.global.dto.PageQuery;
 import com.tukorea.gdgoc.koready.global.dto.PageResponse;
 import com.tukorea.gdgoc.koready.global.util.SeoulTime;
@@ -31,17 +28,6 @@ public class FavoriteListService {
 	}
 
 	private static FavoriteItem toItem(Favorite favorite, Language language) {
-		return new FavoriteItem(placeSummary(favorite.getPlace(), language), SeoulTime.of(favorite.getCreatedAt()));
-	}
-
-	private static PlaceSummary placeSummary(Place place, Language language) {
-		return new PlaceSummary(
-				place.getId(),
-				language.pick(place.getNameKo(), place.getNameEn()),
-				place.getNameKo(),
-				new Code(place.getClass1Code(), language.pick(place.getClass1().getNameKo(), place.getClass1().getNameEn())),
-				new Code(place.getClass3Code(), language.pick(place.getClass3().getNameKo(), place.getClass3().getNameEn())),
-				PlaceSummary.Image.of(place.getImageUrl(), place.getThumbnailUrl(), place.getImageLicense()),
-				LatLng.from(place.getLocation()));
+		return new FavoriteItem(PlaceSummary.of(favorite.getPlace(), language), SeoulTime.of(favorite.getCreatedAt()));
 	}
 }

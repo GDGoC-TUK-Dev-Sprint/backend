@@ -2,14 +2,12 @@ package com.tukorea.gdgoc.koready.domain.trip.service;
 
 import com.tukorea.gdgoc.koready.domain.exchange.service.ExchangeService;
 import com.tukorea.gdgoc.koready.domain.place.dto.PlaceSummary;
-import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripDayResponse;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripResponse;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Leg;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripItem;
-import com.tukorea.gdgoc.koready.global.dto.Code;
 import com.tukorea.gdgoc.koready.global.dto.DisplayCurrency;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
 import com.tukorea.gdgoc.koready.global.dto.Money;
@@ -72,25 +70,13 @@ class TripDayAssembler {
 		return new TripDayResponse.Item(
 				item.getId(),
 				item.getSeq(),
-				placeSummary(item.getPlace(), language),
+				PlaceSummary.of(item.getPlace(), language),
 				item.getOrigin(),
 				item.getMealType(),
 				item.getArriveTime(),
 				item.getDepartTime(),
 				item.getStayMinutes(),
 				warnings);
-	}
-
-	/** 장소 요약. 동선 만들기의 넣지 못한 장소도 이것으로 만든다 */
-	static PlaceSummary placeSummary(Place place, Language language) {
-		return new PlaceSummary(
-				place.getId(),
-				language.pick(place.getNameKo(), place.getNameEn()),
-				place.getNameKo(),
-				new Code(place.getClass1Code(), language.pick(place.getClass1().getNameKo(), place.getClass1().getNameEn())),
-				new Code(place.getClass3Code(), language.pick(place.getClass3().getNameKo(), place.getClass3().getNameEn())),
-				PlaceSummary.Image.of(place.getImageUrl(), place.getThumbnailUrl(), place.getImageLicense()),
-				LatLng.from(place.getLocation()));
 	}
 
 	private TripDayResponse.LegResponse toLeg(Leg leg, LatLng stay, DisplayCurrency currency, BigDecimal krwPerUnit) {
