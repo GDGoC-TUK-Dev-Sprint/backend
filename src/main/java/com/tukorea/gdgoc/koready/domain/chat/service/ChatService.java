@@ -43,7 +43,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * 챗봇 답변: 내 여행과 질문에 맞을 만한 장소를 찾아 LLM에 보내고, LLM이 고른 장소를 카드로 만든다.
- * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함은 서버가 채운다. 후보에 없는 번호는 버린다.
+ * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함·넣을 일자는 서버가 채운다. 후보에 없는 번호는 버린다.
  * LLM을 기다리는 동안 DB 연결을 잡지 않게 이 클래스에는 트랜잭션을 두지 않는다 ({@code spring.jpa.open-in-view}도 끈다).
  */
 @Slf4j
@@ -56,6 +56,7 @@ public class ChatService {
 	private final ExchangeService exchangeService;
 	private final PlaceSearchService placeSearchService;
 	private final ChatPlaceReader placeReader;
+	private final ChatDayFinder dayFinder;
 	private final EstimatedLegRouter legRouter;
 	private final LlmClient llmClient;
 	private final ChatMessageRepository chatMessages;
@@ -86,11 +87,13 @@ public class ChatService {
 		ChatAnswer answer = llmClient.ask(ChatPrompt.system(language),
 				ChatPrompt.user(request.message(), history, trip, places, now), ChatAnswer.class);
 		List<RecommendedPlace> recommended = recommended(answer, places, trip, now);
+		String reply = answer.addToTrip() && !recommended.isEmpty() ? ChatAddGuide.reply(trip, recommended, language)
+				: answer.reply();
 
 		UUID conversationId = request.conversationId() == null ? UUID.randomUUID() : request.conversationId();
-		save(new ChatMessage(users.getReferenceById(userId), conversationId, request.message(), answer.reply(),
+		save(new ChatMessage(users.getReferenceById(userId), conversationId, request.message(), reply,
 				recommended.stream().map(place -> place.place().placeId()).toList()));
-		return new ChatMessageResponse(conversationId, answer.reply(), recommended,
+		return new ChatMessageResponse(conversationId, reply, recommended,
 				answer.suggestedQuestions().stream().limit(ChatPrompt.SUGGESTED_QUESTIONS).toList(),
 				SeoulTime.of(clock.instant()));
 	}
@@ -138,19 +141,20 @@ public class ChatService {
 
 	private List<RecommendedPlace> recommended(ChatAnswer answer, List<ChatPlace> places, ChatTrip trip,
 			LocalDateTime now) {
-		Map<Long, PlaceSummary> candidates = places.stream()
-				.map(ChatPlace::summary)
-				.collect(Collectors.toMap(PlaceSummary::placeId, Function.identity()));
+		Map<Long, ChatPlace> candidates = places.stream()
+				.collect(Collectors.toMap(place -> place.summary().placeId(), Function.identity()));
 		Set<Long> used = new HashSet<>();
 		return answer.places().stream()
 				.filter(pick -> candidates.containsKey(pick.placeId()) && used.add(pick.placeId()))
 				.limit(ChatPrompt.MAX_PLACES)
 				.map(pick -> {
-					PlaceSummary place = candidates.get(pick.placeId());
+					ChatPlace candidate = candidates.get(pick.placeId());
+					PlaceSummary place = candidate.summary();
 					return new RecommendedPlace(place, pick.summary(),
 							pick.tags().stream().filter(Objects::nonNull).limit(ChatPrompt.MAX_TAGS).toList(),
 							trip == null ? null : reference(trip, place, now),
-							trip == null ? null : trip.find(place.placeId()));
+							trip == null ? null : trip.find(place.placeId()),
+							trip == null ? null : dayFinder.find(trip, candidate, now));
 				})
 				.toList();
 	}

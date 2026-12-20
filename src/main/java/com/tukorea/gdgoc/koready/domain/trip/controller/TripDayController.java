@@ -1,5 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.trip.controller;
 
+import com.tukorea.gdgoc.koready.domain.trip.dto.AddItemRequest;
 import com.tukorea.gdgoc.koready.domain.trip.dto.ReorderRequest;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripDayResponse;
 import com.tukorea.gdgoc.koready.domain.trip.service.TripDayService;
@@ -11,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,6 +35,13 @@ class TripDayController {
 	TripDayResponse reorder(@LoginUserId Long userId, @PathVariable Long tripId, @PathVariable int dayNumber,
 			@Valid @RequestBody ReorderRequest request, Language language, DisplayCurrency currency) {
 		return tripDayService.reorder(userId, tripId, dayNumber, request.itemIds(), language, currency);
+	}
+
+	/** 일정에 장소 추가: 순서는 서버가 정한다. 바뀐 일자 전체를 돌려준다 */
+	@PostMapping("/api/trips/{tripId}/days/{dayNumber}/items")
+	TripDayResponse addItem(@LoginUserId Long userId, @PathVariable Long tripId, @PathVariable int dayNumber,
+			@Valid @RequestBody AddItemRequest request, Language language, DisplayCurrency currency) {
+		return tripDayService.addItem(userId, tripId, dayNumber, request.placeId(), language, currency);
 	}
 
 	/** 장소 삭제: 그 항목이 속한 일자 전체를 돌려준다 */

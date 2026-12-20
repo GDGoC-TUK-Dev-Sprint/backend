@@ -3,6 +3,7 @@ package com.tukorea.gdgoc.koready.domain.chat.service;
 import com.tukorea.gdgoc.koready.domain.chat.dto.ChatMessageResponse.InTrip;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripDayResponse;
 import com.tukorea.gdgoc.koready.domain.trip.dto.TripResponse;
+import com.tukorea.gdgoc.koready.domain.trip.service.DayVisits;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -19,14 +20,9 @@ record ChatTrip(TripResponse trip, List<TripDayResponse> days) {
 	/** 아직 도착하지 않은 첫 일정 항목. 여행 전이면 1일차 첫 항목이고, 남은 항목이 없으면 비어 있다 */
 	Optional<TripDayResponse.Item> nextItem(LocalDateTime now) {
 		for (TripDayResponse day : days) {
-			LocalDateTime arrival = day.date().atStartOfDay();
-			for (TripDayResponse.Item item : day.items()) {
-				// 시각만 저장돼 있어, 앞 항목보다 이르면 자정을 넘긴 것이다
-				LocalDateTime sameDate = arrival.toLocalDate().atTime(item.arriveTime());
-				arrival = sameDate.isBefore(arrival) ? sameDate.plusDays(1) : sameDate;
-				if (arrival.isAfter(now)) {
-					return Optional.of(item);
-				}
+			int arrived = DayVisits.of(day).arrivedBy(now);
+			if (arrived < day.items().size()) {
+				return Optional.of(day.items().get(arrived));
 			}
 		}
 		return Optional.empty();

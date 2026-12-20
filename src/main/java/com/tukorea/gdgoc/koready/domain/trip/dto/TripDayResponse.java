@@ -12,7 +12,7 @@ import java.time.LocalTime;
 import java.util.List;
 
 /**
- * 일자별 일정 (TripDay). 일자별 일정 조회의 응답이고, 순서 변경·장소 삭제도 그 일자를 이 모양으로 돌려준다.
+ * 일자별 일정 (TripDay). 일자별 일정 조회의 응답이고, 순서 변경·장소 추가·장소 삭제도 그 일자를 이 모양으로 돌려준다.
  * 금액은 원화다 (환율 환산 전).
  */
 public record TripDayResponse(

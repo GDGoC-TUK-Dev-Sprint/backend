@@ -32,6 +32,10 @@ public enum ErrorCode {
 	ACTIVE_TRIP_EXISTS(HttpStatus.CONFLICT, "끝나지 않은 확정 여행이 있습니다"),
 	TRIP_CONFIRMED(HttpStatus.CONFLICT, "확정한 여행은 편집할 수 없습니다"),
 	ROUTE_NOT_CREATED(HttpStatus.CONFLICT, "동선을 만들기 전입니다"),
+	TRIP_COMPLETED(HttpStatus.CONFLICT, "끝난 여행에는 장소를 넣을 수 없습니다"),
+	DAY_PASSED(HttpStatus.CONFLICT, "지난 일자에는 장소를 넣을 수 없습니다"),
+	DAY_FULL(HttpStatus.CONFLICT, "그 일자의 장소가 하루 최대 수입니다"),
+	PLACE_ALREADY_IN_TRIP(HttpStatus.CONFLICT, "다른 일자에 이미 있는 장소입니다"),
 	TRIP_NOT_COMPLETED(HttpStatus.CONFLICT, "끝난 확정 여행이 아닙니다"),
 	EXPENSES_NOT_SAVED(HttpStatus.CONFLICT, "실제 지출을 저장하기 전입니다"),
 
