@@ -90,14 +90,20 @@ public class TripService {
 	/**
 	 * 조건을 다시 저장한다 (요청 본문은 여행 만들기와 같고 전체를 바꾼다). 끝나지 않은 확정 여행 확인은 하지 않는다.
 	 * 기간이나 숙소가 바뀌면 만든 동선(일자·일정 항목·이동 구간)을 지운다. 만들기처럼 사용자 행을 잠근다.
-	 * 여행이 없으면(404) 요청 값을 보기 전에 거절한다. 확정한 여행도 고칠 수 있다.
+	 * 여행이 없거나(404) 끝난 확정 여행이면(409 TRIP_COMPLETED) 요청 값을 보기 전에 거절한다. 끝나지 않은 확정 여행은 고칠 수 있다.
+	 * 끝난 여행을 막는 까닭: 날짜를 미래로 옮기면 그사이 확정한 다른 여행과 함께 끝나지 않은 확정 여행이 둘이 되고,
+	 * 동선은 지워지는데 실제 지출 기록은 남는다.
 	 */
 	@Transactional
 	public TripResponse update(Long userId, Long tripId, TripRequest request, Language language,
 			DisplayCurrency currency) {
 		lockUser(userId);
 		Trip trip = findMyTrip(userId, tripId);
-		TripConditions conditions = conditions(request, LocalDate.now(clock));
+		LocalDate today = LocalDate.now(clock);
+		if (trip.isCompletedOn(today)) {
+			throw new ApiException(ErrorCode.TRIP_COMPLETED);
+		}
+		TripConditions conditions = conditions(request, today);
 		if (trip.changeConditions(conditions)) {
 			trips.deleteDays(trip.getId());
 		}
