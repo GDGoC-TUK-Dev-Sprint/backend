@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -142,6 +144,52 @@ class TripUpdateTest {
 		assertThat(jdbc.queryForObject("SELECT party_size FROM trips WHERE id = ?", Integer.class, tripId)).isEqualTo(4);
 	}
 
+	/** 진행 중인 확정 여행과 종료일이 지난 확정 전 여행은 끝난 여행이 아니라서 고칠 수 있다 */
+	@ParameterizedTest
+	@CsvSource({
+			"CONFIRMED, 2026-10-30, 2026-11-03",
+			"CONFIRMED, 2026-10-30, 2026-11-01",
+			"DRAFT, 2026-10-01, 2026-10-03"})
+	void ongoingConfirmedOrPastDraftTripCanChange(String status, String startDate, String endDate) {
+		setTrip(status, startDate, endDate);
+
+		assertThat(update(trip(MYEONGDONG).replace("\"partySize\": 2", "\"partySize\": 4")))
+				.bodyJson()
+				.isLenientlyEqualTo("""
+						{"tripId": %d, "status": "%s", "startDate": "2026-11-10", "endDate": "2026-11-12", "partySize": 4}
+						""".formatted(tripId, status));
+	}
+
+	/** 끝난 확정 여행은 고칠 수 없다. 날짜를 미래로 옮겨 끝나지 않은 확정 여행이 되지 않고, 동선도 그대로 남는다 */
+	@Test
+	void completedTripIsRejectedAndStays() {
+		long dayId = insertRoute();
+		setTrip("CONFIRMED", "2026-10-01", "2026-10-31");
+
+		assertThat(put(trip(MYEONGDONG).replace("\"partySize\": 2", "\"partySize\": 4")))
+				.hasStatus(HttpStatus.CONFLICT)
+				.bodyJson()
+				.extractingPath("$.code").isEqualTo("TRIP_COMPLETED");
+		entityManager.flush();
+		assertThat(jdbc.queryForMap("SELECT start_date::text, end_date::text, party_size::int FROM trips WHERE id = ?",
+				tripId))
+				.containsEntry("start_date", "2026-10-01")
+				.containsEntry("end_date", "2026-10-31")
+				.containsEntry("party_size", 2);
+		assertThat(routeRows(dayId)).containsExactly(1L, 1L, 1L);
+	}
+
+	/** 끝난 확정 여행이면 요청 값을 보기 전에 거절한다 */
+	@Test
+	void completedTripIsRejectedBeforeConditionsAreChecked() {
+		setTrip("CONFIRMED", "2026-10-01", "2026-10-03");
+
+		assertThat(put(trip(MYEONGDONG).replace("2026-11-10", "2026-10-31")))
+				.hasStatus(HttpStatus.CONFLICT)
+				.bodyJson()
+				.extractingPath("$.code").isEqualTo("TRIP_COMPLETED");
+	}
+
 	/** 만들기와 달리 끝나지 않은 확정 여행이 있어도 막지 않는다 (만들기와 확정이 겹치면 둘이 같이 있을 수 있다) */
 	@Test
 	void activeConfirmedTripDoesNotBlock() {
@@ -223,6 +271,12 @@ class TripUpdateTest {
 				.isLenientlyEqualTo("""
 						{"code": "INVALID_REQUEST", "fields": [{"field": "tripId", "reason": "형식이 맞지 않습니다"}]}
 						""");
+	}
+
+	/** 여행의 상태와 기간을 SQL로 바꾼다 (지난 기간은 만들기 API로 넣을 수 없다) */
+	private void setTrip(String status, String startDate, String endDate) {
+		jdbc.update("UPDATE trips SET status = ?, confirmed_at = CASE WHEN ? = 'CONFIRMED' THEN now() END, "
+				+ "start_date = ?::date, end_date = ?::date WHERE id = ?", status, status, startDate, endDate, tripId);
 	}
 
 	private long insertUser() {
