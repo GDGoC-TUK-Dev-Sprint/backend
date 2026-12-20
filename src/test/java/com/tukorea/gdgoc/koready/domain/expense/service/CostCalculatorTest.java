@@ -14,6 +14,7 @@ import com.tukorea.gdgoc.koready.domain.expense.config.ExpenseProperties;
 import com.tukorea.gdgoc.koready.domain.expense.entity.ExpenseItem;
 import com.tukorea.gdgoc.koready.domain.expense.repository.CostStatsRepository;
 import com.tukorea.gdgoc.koready.domain.expense.repository.TripScheduleRepository;
+import com.tukorea.gdgoc.koready.domain.place.entity.FeeType;
 import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
@@ -40,7 +41,7 @@ class CostCalculatorTest {
 	void setUp() {
 		schedule = mock(TripScheduleRepository.class);
 		CostStatsRepository stats = mock(CostStatsRepository.class);
-		ExpenseProperties properties = new ExpenseProperties(7, 12, 8_000, 15_000, 10);
+		ExpenseProperties properties = new ExpenseProperties(7, 12, 8_000, 15_000, 10, 5, 5_000, 12_000, 37_500, 66_250);
 		calculator = new CostCalculator(schedule, stats, properties);
 
 		trip = mock(Trip.class);
@@ -64,21 +65,46 @@ class CostCalculatorTest {
 	}
 
 	@Test
-	void foodCountsMealTypeAndRestaurantsButNotCafesOrSnacks() {
+	void foodCountsMealTypeRestaurantsSnackPlacesAndBarsAsMealsAndCafesSeparately() {
 		givenItems(
 				item(DAY1, MealType.LUNCH, "FD", "FD01"),
 				item(DAY1, MealType.DINNER, "FD", "FD02"),
 				item(DAY1, null, "FD", "FD01"), // 식사류 음식점 (mealType 없이 고른 식당)
-				item(DAY1, null, "FD", "FD05"), // 카페
-				item(DAY1, null, "FD", "FD03"), // 간이음식
+				item(DAY1, null, "FD", "FD03"), // 간이음식은 식사로 센다
+				item(DAY1, null, "FD", "FD04"), // 주점도 식사로 센다
+				item(DAY1, null, "FD", "FD05"), // 카페는 식사로 세지 않고 카페 단가로 더한다
 				item(DAY2, MealType.LUNCH, "FD", "FD01"),
 				item(DAY2, MealType.DINNER, "FD", "FD02"));
 
 		CostEstimate estimate = calculator.calculate(trip);
 
-		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(24_000, 45_000));
+		// 1일차: 식사 5끼 × 8,000~15,000 + 카페 1곳 5,000~12,000
+		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(45_000, 87_000));
 		assertThat(food(estimate, 1)).isEqualTo(new CostEstimate.Range(16_000, 30_000));
 		assertThat(estimate.sources().get(ExpenseItem.FOOD)).isEqualTo(CostEstimate.Source.MEAL_PRICE);
+	}
+
+	@Test
+	void cafesAddTheirOwnPriceAndDoNotReplaceTheMinimumTwoMeals() {
+		givenItems(
+				item(DAY1, null, "FD", "FD05"),
+				item(DAY1, null, "FD", "FD05"));
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		// 식사 일정이 없어도 두 끼는 세고, 카페 2곳이 더해진다
+		assertThat(food(estimate, 0)).isEqualTo(new CostEstimate.Range(26_000, 54_000));
+	}
+
+	@Test
+	void cafesAreNotLookedUpForAdmissionFees() {
+		givenItems(
+				item(DAY1, null, "FD", "FD05"),
+				item(DAY1, null, "VE", "VE07"));
+
+		calculator.calculate(trip);
+
+		verify(schedule).findFees(argThat(ids -> ids.size() == 1));
 	}
 
 	@Test
@@ -131,6 +157,72 @@ class CostCalculatorTest {
 	}
 
 	@Test
+	void variesFeePlaceUsesClassRangeWhenEnoughSamples() {
+		TripScheduleRepository.ClassFeeRange exhibition = classFee("VE07", 3_000, 10_000);
+		when(schedule.findClassFeeRanges(5)).thenReturn(List.of(exhibition));
+		givenItems(
+				itemWithFee(DAY1, "VE", "VE07", FeeType.VARIES),
+				itemWithFee(DAY2, "VE", "VE07", FeeType.FREE), // 무료는 그대로 0원
+				itemWithFee(DAY3, "VE", "VE07", FeeType.UNKNOWN)); // 미상은 하한 0원, 상한만 분류 통계 상한
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(sightseeing(estimate, 0)).isEqualTo(new CostEstimate.Range(3_000, 10_000));
+		assertThat(sightseeing(estimate, 1)).isEqualTo(CostEstimate.Range.ZERO);
+		assertThat(sightseeing(estimate, 2)).isEqualTo(new CostEstimate.Range(0, 10_000));
+		// 상이를 통계로 채운 장소는 요금 정보 없음에서 빠지고, 미상 장소만 센다
+		assertThat(estimate.feeUnknownPlaces()).isEqualTo(1);
+	}
+
+	@Test
+	void variesFeePerformancePlaceUsesPerformanceRangeButFreeAndUnknownStayZero() {
+		givenItems(
+				itemWithFee(DAY1, "VE", "VE06", FeeType.VARIES), // 공연시설: 요금을 몰라 공연 대표 구간
+				itemWithFee(DAY2, "EV", "EV02", FeeType.FREE), // 무료 공연은 0원
+				itemWithFee(DAY3, "EV", "EV02", FeeType.UNKNOWN)); // 요금이 미상인 공연은 하한 0원, 상한만 공연 대표 구간 상한
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(sightseeing(estimate, 0)).isEqualTo(new CostEstimate.Range(37_500, 66_250));
+		assertThat(sightseeing(estimate, 1)).isEqualTo(CostEstimate.Range.ZERO);
+		assertThat(sightseeing(estimate, 2)).isEqualTo(new CostEstimate.Range(0, 66_250));
+		assertThat(estimate.feeUnknownPlaces()).isEqualTo(1);
+	}
+
+	@Test
+	void knownAdultFeeWinsOverClassRange() {
+		TripScheduleRepository.ClassFeeRange exhibition = classFee("VE07", 3_000, 10_000);
+		when(schedule.findClassFeeRanges(5)).thenReturn(List.of(exhibition));
+		TripScheduleRepository.ItemRef known = itemWithFee(DAY1, "VE", "VE07", FeeType.VARIES);
+		TripScheduleRepository.FeeRow fee = mock(TripScheduleRepository.FeeRow.class);
+		Long knownPlaceId = known.getPlaceId();
+		when(fee.getPlaceId()).thenReturn(knownPlaceId);
+		when(fee.getAudience()).thenReturn(com.tukorea.gdgoc.koready.domain.place.entity.FeeAudience.ADULT);
+		when(fee.getAmountKrw()).thenReturn(7_000);
+		when(schedule.findFees(anyCollection())).thenReturn(List.of(fee));
+		givenItems(known);
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(sightseeing(estimate, 0)).isEqualTo(new CostEstimate.Range(7_000, 7_000));
+	}
+
+	@Test
+	void shoppingPlacesAreNotLookedUpForAdmissionFeesNorCountedAsUnknown() {
+		TripScheduleRepository.ItemRef market = itemWithFee(DAY1, "SH", "SH06", FeeType.UNKNOWN);
+		TripScheduleRepository.ItemRef exhibition = itemWithFee(DAY1, "VE", "VE09", FeeType.UNKNOWN);
+		givenItems(market, exhibition);
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		// 쇼핑 장소는 입장료 조회·요금 정보 없음 집계에서 빠지고, 쇼핑 항목(카드 통계)은 그대로 들어간다
+		verify(schedule).findFees(argThat(ids -> ids.size() == 1));
+		assertThat(estimate.feeUnknownPlaces()).isEqualTo(1);
+		assertThat(sightseeing(estimate, 0)).isEqualTo(CostEstimate.Range.ZERO);
+		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(50_000, 50_000));
+	}
+
+	@Test
 	void mealAndFeeAreNotCountedTwice() {
 		// 식사 자리는 입장료 계산에서 빠지고, 식사가 아닌 장소만 요금을 조회한다
 		givenItems(
@@ -152,6 +244,24 @@ class CostCalculatorTest {
 
 	private static CostEstimate.Range shopping(CostEstimate estimate, int dayIndex) {
 		return estimate.days().get(dayIndex).items().get(ExpenseItem.SHOPPING);
+	}
+
+	private static CostEstimate.Range sightseeing(CostEstimate estimate, int dayIndex) {
+		return estimate.days().get(dayIndex).items().get(ExpenseItem.SIGHTSEEING);
+	}
+
+	private static TripScheduleRepository.ClassFeeRange classFee(String class2, int min, int max) {
+		TripScheduleRepository.ClassFeeRange range = mock(TripScheduleRepository.ClassFeeRange.class);
+		when(range.getClass2Code()).thenReturn(class2);
+		when(range.getMinKrw()).thenReturn(min);
+		when(range.getMaxKrw()).thenReturn(max);
+		return range;
+	}
+
+	private static TripScheduleRepository.ItemRef itemWithFee(long dayId, String class1, String class2, FeeType feeType) {
+		TripScheduleRepository.ItemRef item = item(dayId, null, class1, class2);
+		when(item.getFeeType()).thenReturn(feeType);
+		return item;
 	}
 
 	private static CostEstimate.Range other(CostEstimate estimate, int dayIndex) {
