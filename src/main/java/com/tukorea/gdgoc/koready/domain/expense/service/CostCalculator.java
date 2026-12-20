@@ -35,7 +35,8 @@ import org.springframework.stereotype.Component;
  *       카페·찻집은 식사로 세지 않고 카페 수로 따로 센다</li>
  *   <li>기타: 레저 업종 카드 소비 통계(국적별 1일 1인)를 체험·레저 장소가 있는 날에만 넣는다. 의료·여행 업종은 넣지 않는다</li>
  *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다</li>
- *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 평균 소비 × 업종 비율 ÷ 체류일 가정. 최근 월들의 최소~최대가 범위</li>
+ *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 1일 소비 × 업종 비율. 데이터랩 방문자 수가 일자별 방문자 합계라 소비액 ÷ 방문자 수가 이미 1인 1일 금액이다
+ *       (API 명세 25 "데이터랩 1인 1일 업종 금액"). 최근 월들의 최소~최대가 범위</li>
  *   <li>교통: 이동 구간(Leg) 운임 합계 (택시 요금은 계산하지 않는다). 최소=최대</li>
  *   <li>관광·입장료: 식사 자리·카페·쇼핑 장소가 아닌 일정 장소의 성인 요금. 같은 장소의 성인 요금이 여럿이면 최소~최대.
  *       요금 유형이 상이인데 성인 요금이 없는 장소는 같은 중분류의 성인 요금 통계(하위 25%~상위 75%)로 채운다. 표본이 적은 중분류는 채우지 않는다(0원).
@@ -154,28 +155,26 @@ class CostCalculator {
 					.put(share.getIndustry(), share.getSharePct());
 		}
 
-		BigDecimal stayDays = BigDecimal.valueOf(Math.max(1, properties.referenceStayDays()));
 		Map<ExpenseItem, int[]> bounds = new EnumMap<>(ExpenseItem.class);
 		for (CostStatsRepository.MonthStat month : months) {
 			Map<Industry, BigDecimal> shares = sharesByMonth.get(month.getYm());
 			if (shares == null) {
 				continue;
 			}
-			// 그 달 해당 국적 방문자 1인 평균 카드 소비 = (전체 소비액 × 소비 비율) ÷ (전체 방문자 × 방문 비율)
+			// 그 달 해당 국적 1인 1일 카드 소비 = (전체 소비액 × 소비 비율) ÷ (전체 방문자 × 방문 비율). 방문자 수가 일자별 합계라 이미 1일 기준이다
 			BigDecimal numerator = BigDecimal.valueOf(month.getTotalSpendKrw()).multiply(month.getSpendSharePct());
 			BigDecimal denominator = BigDecimal.valueOf(month.getTotalVisitors()).multiply(month.getVisitorSharePct());
 			if (denominator.signum() <= 0) {
 				continue;
 			}
 			usedMonths.add(month.getYm());
-			BigDecimal perVisitor = numerator.divide(denominator, MathContext.DECIMAL64);
+			BigDecimal perVisitorDay = numerator.divide(denominator, MathContext.DECIMAL64);
 			for (Map.Entry<ExpenseItem, Set<Industry>> entry : STAT_ITEMS.entrySet()) {
 				BigDecimal sharePct = entry.getValue().stream()
 						.map(shares::get)
 						.filter(java.util.Objects::nonNull)
 						.reduce(BigDecimal.ZERO, BigDecimal::add);
-				int perDay = perVisitor.multiply(sharePct).divide(HUNDRED, MathContext.DECIMAL64)
-						.divide(stayDays, MathContext.DECIMAL64)
+				int perDay = perVisitorDay.multiply(sharePct).divide(HUNDRED, MathContext.DECIMAL64)
 						.setScale(0, RoundingMode.HALF_UP).intValue();
 				int[] bound = bounds.computeIfAbsent(entry.getKey(), item -> new int[] {perDay, perDay});
 				bound[0] = Math.min(bound[0], perDay);

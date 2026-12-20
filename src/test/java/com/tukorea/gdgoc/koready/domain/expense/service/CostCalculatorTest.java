@@ -25,7 +25,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * 일정 장소로 항목별·일자별 경비를 가르는 규칙 (식비는 식사 수(적어도 두 끼), 쇼핑·기타는 해당 장소가 있는 날만).
- * 통계는 1인 월 평균 소비 70만원, 쇼핑 50%·레저 10%로 두어 하루 쇼핑 5만원, 레저 1만원이 된다 (체류일 7일 가정).
+ * 통계는 1인 1일 소비 10만원(방문자 수가 일자별 합계라 소비액 ÷ 방문자 수가 이미 1일 금액), 쇼핑 50%·레저 10%로 두어
+ * 하루 쇼핑 5만원, 레저 1만원이 된다. 체류일로 다시 나누지 않는다 (API 명세 25 "데이터랩 1인 1일 업종 금액").
  */
 class CostCalculatorTest {
 
@@ -41,7 +42,7 @@ class CostCalculatorTest {
 	void setUp() {
 		schedule = mock(TripScheduleRepository.class);
 		CostStatsRepository stats = mock(CostStatsRepository.class);
-		ExpenseProperties properties = new ExpenseProperties(7, 12, 8_000, 15_000, 10, 5, 5_000, 12_000, 37_500, 66_250);
+		ExpenseProperties properties = new ExpenseProperties(12, 8_000, 15_000, 10, 5, 5_000, 12_000, 37_500, 66_250);
 		calculator = new CostCalculator(schedule, stats, properties);
 
 		trip = mock(Trip.class);
@@ -54,7 +55,7 @@ class CostCalculatorTest {
 
 		CostStatsRepository.MonthStat month = mock(CostStatsRepository.MonthStat.class);
 		when(month.getYm()).thenReturn("202501");
-		when(month.getTotalSpendKrw()).thenReturn(700_000_000_000L);
+		when(month.getTotalSpendKrw()).thenReturn(100_000_000_000L);
 		when(month.getTotalVisitors()).thenReturn(1_000_000L);
 		when(month.getSpendSharePct()).thenReturn(BigDecimal.TEN);
 		when(month.getVisitorSharePct()).thenReturn(BigDecimal.TEN);
@@ -141,7 +142,7 @@ class CostCalculatorTest {
 
 		CostEstimate estimate = calculator.calculate(trip);
 
-		// 의료(20%)는 빼고 레저(10%)만: 70만원 × 10% ÷ 7일 = 1만원
+		// 의료(20%)는 빼고 레저(10%)만: 1인 1일 10만원 × 10% = 1만원
 		assertThat(other(estimate, 0)).isEqualTo(new CostEstimate.Range(10_000, 10_000));
 		assertThat(other(estimate, 1)).isEqualTo(new CostEstimate.Range(10_000, 10_000));
 		assertThat(other(estimate, 2)).isEqualTo(new CostEstimate.Range(10_000, 10_000));

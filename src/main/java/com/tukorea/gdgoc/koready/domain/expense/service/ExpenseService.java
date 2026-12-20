@@ -1,7 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.expense.service;
 
 import com.tukorea.gdgoc.koready.domain.exchange.service.ExchangeService;
-import com.tukorea.gdgoc.koready.domain.expense.config.ExpenseProperties;
 import com.tukorea.gdgoc.koready.domain.expense.dto.CostEstimateResponse;
 import com.tukorea.gdgoc.koready.domain.expense.dto.CostEstimateResponse.BudgetStatus;
 import com.tukorea.gdgoc.koready.domain.expense.dto.MoneyRange;
@@ -37,7 +36,6 @@ public class ExpenseService {
 	private final CostCalculator calculator;
 	private final TripCostEstimateRepository costEstimates;
 	private final ExchangeService exchangeService;
-	private final ExpenseProperties properties;
 
 	/**
 	 * 예상 경비 화면. 동선을 만들기 전이면 {@code 409 ROUTE_NOT_CREATED}, 외화 환율이 없으면 {@code 503 EXCHANGE_RATE_UNAVAILABLE}
@@ -102,7 +100,7 @@ public class ExpenseService {
 					item,
 					scaled(range, multiplier, converter),
 					sharePct(range.mid(), totalMid),
-					ExpenseLabels.source(estimate.sources().get(item), properties.referenceStayDays(), language).name()));
+					ExpenseLabels.source(estimate.sources().get(item), language).name()));
 		}
 
 		long peakMid = estimate.days().stream().mapToLong(day -> day.total().mid()).max().orElse(0);
