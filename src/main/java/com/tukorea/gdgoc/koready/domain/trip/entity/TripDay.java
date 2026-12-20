@@ -91,7 +91,7 @@ public class TripDay {
 	}
 
 	/**
-	 * 일정 항목을 방문 순서 끝에 더한다 (동선 만들기). seq는 1부터 차례로, 체류시간은 장소의 체류시간이다.
+	 * 일정 항목을 방문 순서 끝에 더한다 (동선 만들기·장소 추가). seq는 1부터 차례로, 체류시간은 장소의 체류시간이다.
 	 * 도착·출발 시각이 NOT NULL이라 저장하기 전에 시각을 채운다 ({@link TripItem#schedule}).
 	 */
 	public TripItem addItem(Place place, TripItemOrigin origin, MealType mealType) {

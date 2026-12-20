@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.jayway.jsonpath.JsonPath;
+import com.tukorea.gdgoc.koready.domain.place.repository.PlaceSql;
 import com.tukorea.gdgoc.koready.infra.odsay.OdsayClient;
 import com.tukorea.gdgoc.koready.infra.odsay.OdsayRoute;
 import com.tukorea.gdgoc.koready.support.IntegrationTest;
@@ -28,7 +29,7 @@ import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 
 /**
- * 일자별 일정 조회·순서 변경·장소 삭제. 장소는 테스트가 직접 넣고(숙소 근처 가까운 곳 둘, 먼 곳 하나), 모두 롤백된다.
+ * 일자별 일정 조회·순서 변경·장소 추가·장소 삭제. 장소는 테스트가 직접 넣고(숙소 근처 가까운 곳 둘, 먼 곳 하나), 모두 롤백된다.
  * 1일차(2026-11-10)에 A(가까움, 60분) → B(멂, 30분) → C(가까움, 30분, 09:00~10:00에만 엶) 순서로 담겨 있다.
  * ODsay는 가짜이고 기본은 키가 없는 것과 같아, 구간은 좌표 추정값이다.
  */
@@ -311,6 +312,204 @@ class TripDayTest {
 		}
 	}
 
+	/** 오늘은 여행 전인 2026-11-01 10:00이다. A는 북쪽 220m, C는 330m, B는 3.3km에 있다 */
+	@Nested
+	class AddItem {
+
+		@Test
+		void insertsWhereDetourIsLeastAndRecalculatesDay() {
+			// 숙소 → A → B → C → 숙소에서 A와 B 사이이자 B와 C 사이에 있는 장소. 같으면 앞에 넣는다
+			long between = placeNorth(0.02);
+
+			MvcTestResult result = add(tripId, 1, between);
+
+			assertThat(result).hasStatusOk();
+			assertThat(ids(result, "$.items[*].place.placeId")).containsExactly(placeA, between, placeB, placeC);
+			assertThat(read(result, "$.items[*].seq")).isEqualTo(List.of(1, 2, 3, 4));
+			assertThat(read(result, "$.items[1].origin")).isEqualTo("SELECTED");
+			assertThat(read(result, "$.items[1].mealType")).isNull();
+			assertThat(read(result, "$.legs.length()")).isEqualTo(5);
+			int travel = (Integer) read(result, "$.legs[1].durationMinutes");
+			int leftA = minutes(read(result, "$.items[0].departTime"));
+			assertThat(read(result, "$.items[1].arriveTime")).isEqualTo(time(leftA + travel));
+			flush();
+			assertThat(body(get(tripId, 1))).isEqualTo(body(result));
+		}
+
+		@Test
+		void addsToDayWithoutItems() {
+			insertDay(tripId, 2, "2026-11-11");
+			long place = placeNorth(0.02);
+
+			MvcTestResult result = add(tripId, 2, place);
+
+			assertThat(result).hasStatusOk();
+			assertThat(ids(result, "$.items[*].place.placeId")).containsExactly(place);
+			assertThat(read(result, "$.departTime")).isEqualTo("09:00");
+			assertThat(read(result, "$.legs.length()")).isEqualTo(2);
+		}
+
+		/** 여행 중이면 이미 들른 곳보다 앞에 넣지 않는다. 지금은 10:00이고 A에는 도착했다 */
+		@Test
+		void doesNotInsertBeforeVisitedItems() {
+			moveDayToToday();
+			long nearStay = placeNorth(0.001);
+
+			MvcTestResult result = add(tripId, 1, nearStay);
+
+			assertThat(result).hasStatusOk();
+			assertThat(ids(result, "$.items[*].place.placeId")).containsExactly(placeA, placeB, placeC, nearStay);
+		}
+
+		/** 오늘 들를 곳을 09:30에 모두 도착했다. 지금은 10:00이라 다음 장소는 10:00 전에 도착할 수 없다 */
+		@Test
+		void addedPlaceIsNotScheduledInThePast() {
+			moveDayToToday();
+			jdbc.update("DELETE FROM legs WHERE trip_day_id = ?", dayId);
+			jdbc.update("DELETE FROM trip_items WHERE id IN (?, ?)", itemB, itemC);
+			jdbc.update("UPDATE trip_items SET stay_minutes = 10 WHERE id = ?", itemA);
+			flush();
+
+			MvcTestResult added = add(tripId, 1, placeNorth(0.001));
+
+			assertThat(added).hasStatusOk();
+			assertThat(minutes(read(added, "$.items[0].departTime"))).isLessThan(9 * 60 + 30);
+			int travel = (Integer) read(added, "$.legs[1].durationMinutes");
+			assertThat(read(added, "$.items[1].arriveTime")).isEqualTo(time(10 * 60 + travel));
+			flush();
+
+			// 이어서 다른 장소를 지워도 아직 들르지 않은 곳이 지난 시각으로 돌아가지 않는다
+			MvcTestResult deleted = delete(tripId, itemA);
+
+			assertThat(minutes(read(deleted, "$.items[0].arriveTime"))).isGreaterThan(10 * 60);
+			assertThat(read(deleted, "$.departTime")).isEqualTo("10:00");
+		}
+
+		@Test
+		void passedDayIsRejected() {
+			jdbc.update("UPDATE trips SET start_date = '2026-10-31', end_date = '2026-11-02' WHERE id = ?", tripId);
+			jdbc.update("UPDATE trip_days SET trip_date = '2026-10-31' WHERE id = ?", dayId);
+			insertDay(tripId, 2, "2026-11-01");
+			flush();
+			long place = placeNorth(0.02);
+
+			assertError(add(tripId, 1, place), HttpStatus.CONFLICT, "DAY_PASSED");
+			assertThat(add(tripId, 2, place)).hasStatusOk();
+		}
+
+		/** 하루 최대는 6곳이고 식사 자리는 세지 않는다 */
+		@Test
+		void fullDayIsRejected() {
+			jdbc.update("UPDATE trip_items SET origin = 'MEAL', meal_type = 'LUNCH' WHERE id = ?", itemB);
+			flush();
+			for (int i = 1; i <= 4; i++) {
+				assertThat(add(tripId, 1, placeNorth(0.01 + i * 0.001))).hasStatusOk();
+				flush();
+			}
+
+			assertError(add(tripId, 1, placeNorth(0.02)), HttpStatus.CONFLICT, "DAY_FULL");
+		}
+
+		@Test
+		void unchangedLegsKeepOdsayValues() {
+			useOdsay();
+			clearInvocations(odsay);
+
+			// 숙소와 A 사이(도보)에 넣으면 대중교통 구간 A→B·B→C는 그대로다
+			MvcTestResult result = add(tripId, 1, placeNorth(0.001));
+
+			assertThat(result).hasStatusOk();
+			verify(odsay, times(0)).searchPath(any(), any());
+			assertThat(read(result, "$.legs[*].estimated")).isEqualTo(List.of(true, true, false, false, true));
+		}
+
+		@Test
+		void addingTwiceKeepsOneItem() {
+			long place = placeNorth(0.02);
+			add(tripId, 1, place);
+			flush();
+
+			MvcTestResult result = add(tripId, 1, place);
+
+			assertThat(result).hasStatusOk();
+			assertThat(read(result, "$.items.length()")).isEqualTo(4);
+		}
+
+		@Test
+		void placeOfAnotherDayIsRejected() {
+			insertDay(tripId, 2, "2026-11-11");
+
+			assertError(add(tripId, 2, placeA), HttpStatus.CONFLICT, "PLACE_ALREADY_IN_TRIP");
+		}
+
+		/** 여행 기간에는 열어도 넣을 날에 열지 않는 행사는 넣지 않는다 */
+		@Test
+		void eventNotHeldOnTheDayIsRejected() {
+			long event = placeNorth(0.02);
+			jdbc.update("UPDATE places SET event_start_date = '2026-11-11', event_end_date = '2026-11-12' WHERE id = ?",
+					event);
+			insertDay(tripId, 2, "2026-11-11");
+
+			assertError(add(tripId, 1, event), HttpStatus.BAD_REQUEST, "PLACE_NOT_SELECTABLE");
+			assertThat(add(tripId, 2, event)).hasStatusOk();
+		}
+
+		@Test
+		void missingOrInactivePlaceIsRejected() {
+			long gone = placeNorth(0.02);
+			jdbc.update("UPDATE places SET active = false WHERE id = ?", gone);
+
+			assertError(add(tripId, 1, gone), HttpStatus.BAD_REQUEST, "PLACE_NOT_SELECTABLE");
+			assertError(add(tripId, 1, -1), HttpStatus.BAD_REQUEST, "PLACE_NOT_SELECTABLE");
+		}
+
+		@Test
+		void missingPlaceIdIsBadRequest() {
+			assertError(mvc.post().uri("/api/trips/{tripId}/days/1/items", tripId).header("X-Dev-User-Id", userId)
+					.contentType(MediaType.APPLICATION_JSON).content("{}").exchange(),
+					HttpStatus.BAD_REQUEST, "INVALID_REQUEST");
+		}
+
+		@Test
+		void confirmedTripCanBeEditedUntilItEnds() {
+			confirm();
+			assertThat(add(tripId, 1, placeNorth(0.02))).hasStatusOk();
+			flush();
+
+			jdbc.update("UPDATE trips SET start_date = '2026-10-30', end_date = '2026-10-31' WHERE id = ?", tripId);
+			flush();
+
+			assertError(add(tripId, 1, placeNorth(0.01)), HttpStatus.CONFLICT, "TRIP_COMPLETED");
+		}
+
+		@Test
+		void missingDayRouteOrTripIsRejected() {
+			long place = placeNorth(0.02);
+			long otherUser = insertUser();
+			createTrip(otherUser);
+
+			assertError(add(tripId, 9, place), HttpStatus.NOT_FOUND, "DAY_NOT_FOUND");
+			assertError(add(tripOf(otherUser), 1, place), HttpStatus.NOT_FOUND, "TRIP_NOT_FOUND");
+			jdbc.update("DELETE FROM trip_days WHERE trip_id = ?", tripId);
+			flush();
+			assertError(add(tripId, 1, place), HttpStatus.CONFLICT, "ROUTE_NOT_CREATED");
+		}
+
+		/** 숙소에서 북쪽으로 위도 {@code north}만큼 떨어진 장소 (30분) */
+		private long placeNorth(double north) {
+			Map<String, Object> stay = jdbc.queryForMap("SELECT ST_Y(stay_location::geometry) AS lat, "
+					+ "ST_X(stay_location::geometry) AS lng FROM trips WHERE id = ?", tripId);
+			return insertPlace("TDN", "넣을 장소", ((Number) stay.get("lat")).doubleValue() + north,
+					((Number) stay.get("lng")).doubleValue(), "UNKNOWN", 30);
+		}
+
+		private void moveDayToToday() {
+			jdbc.update("UPDATE trips SET start_date = '2026-11-01', end_date = '2026-11-01' WHERE id = ?", tripId);
+			jdbc.update("UPDATE trip_days SET trip_date = '2026-11-01' WHERE id = ?", dayId);
+			flush();
+		}
+	}
+
 	@Nested
 	class DeleteItem {
 
@@ -431,6 +630,14 @@ class TripDayTest {
 				.exchange();
 	}
 
+	private MvcTestResult add(long tripId, int dayNumber, long placeId) {
+		return mvc.post().uri("/api/trips/{tripId}/days/{dayNumber}/items", tripId, dayNumber)
+				.header("X-Dev-User-Id", userId)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"placeId\": " + placeId + "}")
+				.exchange();
+	}
+
 	private MvcTestResult delete(long tripId, long itemId) {
 		return mvc.delete().uri("/api/trips/{tripId}/items/{itemId}", tripId, itemId)
 				.header("X-Dev-User-Id", userId).exchange();
@@ -471,7 +678,8 @@ class TripDayTest {
 	/** 덤프의 관광지 하나가 쓰는 분류를 빌려 시험 장소를 넣는다 */
 	private long insertPlace(String contentId, String name, double lat, double lng, String hoursType, int stayMinutes) {
 		Map<String, Object> classes = jdbc.queryForMap(
-				"SELECT class1_code, class2_code, class3_code FROM places WHERE content_type_id <> 32 LIMIT 1");
+				"SELECT class1_code, class2_code, class3_code FROM places p WHERE class1_code = 'HS' AND "
+						+ PlaceSql.NOT_EXCLUDED + " ORDER BY id LIMIT 1");
 		return jdbc.queryForObject("""
 				INSERT INTO places (content_id, content_type_id, class1_code, class2_code, class3_code, name_ko,
 				                    ldong_regn_cd, ldong_signgu_cd, location, hours_type, fee_type, stay_minutes,
@@ -537,6 +745,10 @@ class TripDayTest {
 
 	private static String time(int minutes) {
 		return "%02d:%02d".formatted(minutes / 60, minutes % 60);
+	}
+
+	private static int minutes(Object time) {
+		return java.time.LocalTime.parse((String) time).toSecondOfDay() / 60;
 	}
 
 	private static void assertError(MvcTestResult result, HttpStatus status, String code) {
