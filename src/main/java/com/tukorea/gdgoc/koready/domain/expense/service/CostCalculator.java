@@ -30,13 +30,19 @@ import org.springframework.stereotype.Component;
 /**
  * 여행 일정으로 항목별·일자별 1인 예상 경비 범위를 계산한다. 숙박·항공은 경비에 넣지 않는다.
  * <ul>
- *   <li>식비: 그날 식사 수 × 1끼 단가 범위(설정값). 식사 수는 식사 일정(mealType이 있거나 식사류 음식점(한식·외국식)인 일정) 수이고,
- *       음식점을 넣지 못했거나 지운 날도 점심·저녁 두 끼는 센다. 카페·간이음식은 식사로 세지 않는다</li>
+ *   <li>식비: 그날 식사 수 × 1끼 단가 범위(설정값) + 카페 수 × 카페 1곳 단가 범위(설정값). 식사 수는 식사 일정(mealType이 있거나
+ *       한식·외국식·간이음식·주점인 일정) 수이고, 음식점을 넣지 못했거나 지운 날도 점심·저녁 두 끼는 센다.
+ *       카페·찻집은 식사로 세지 않고 카페 수로 따로 센다</li>
  *   <li>기타: 레저 업종 카드 소비 통계(국적별 1일 1인)를 체험·레저 장소가 있는 날에만 넣는다. 의료·여행 업종은 넣지 않는다</li>
  *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다</li>
- *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 평균 소비 × 업종 비율 ÷ 체류일 가정. 최근 월들의 최소~최대가 범위</li>
+ *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 1일 소비 × 업종 비율. 데이터랩 방문자 수가 일자별 방문자 합계라 소비액 ÷ 방문자 수가 이미 1인 1일 금액이다
+ *       (API 명세 25 "데이터랩 1인 1일 업종 금액"). 최근 월들의 최소~최대가 범위</li>
  *   <li>교통: 이동 구간(Leg) 운임 합계 (택시 요금은 계산하지 않는다). 최소=최대</li>
- *   <li>관광·입장료: 식사 자리가 아닌 일정 장소의 성인 요금. 같은 장소의 성인 요금이 여럿이면 최소~최대</li>
+ *   <li>관광·입장료: 식사 자리·카페·쇼핑 장소가 아닌 일정 장소의 성인 요금. 같은 장소의 성인 요금이 여럿이면 최소~최대.
+ *       요금 유형이 상이인데 성인 요금이 없는 장소는 같은 중분류의 성인 요금 통계(하위 25%~상위 75%)로 채운다. 표본이 적은 중분류는 채우지 않는다(0원).
+ *       요금 유형이 미상인 장소는 무료인지 유료인지 단서가 없어, 하한은 0원(무료일 수 있음)이고 상한만 같은 분류의 통계 상한으로 둔다
+ *       (요금 정보 없음으로도 센다). 통계가 없는 분류는 0~0원이다.
+ *       공연시설·공연은 통계가 없어 확인된 공연 요금으로 정한 임시 대표 구간(설정값)으로 채운다</li>
  * </ul>
  * 데이터 한계(요금 정보 없는 장소 수, 운임을 받지 못한 구간 수)와 통계 기간도 함께 돌려준다.
  */
@@ -55,10 +61,16 @@ class CostCalculator {
 			ExpenseItem.OTHER, Set.of(Industry.LEISURE));
 
 	/**
-	 * 식사로 세는 음식점 중분류: FD01(한식 등 식당), FD02(중식·일식·서양식 등 외국식).
-	 * FD03(간이음식)·FD05(카페·찻집)는 식사로 세지 않는다. 간이음식 처리는 팀 확인이 필요하다.
+	 * 식사로 세는 음식점 중분류: FD01(한식 등 식당), FD02(중식·일식·서양식 등 외국식), FD03(간이음식: 제과·분식·치킨 등), FD04(주점).
+	 * FD03은 제과처럼 간식에 가까운 곳도, FD04는 술 위주 지출도 식사 단가로 센다 (팀 확인 필요).
 	 */
-	private static final Set<String> MEAL_CLASS2_CODES = Set.of("FD01", "FD02");
+	private static final Set<String> MEAL_CLASS2_CODES = Set.of("FD01", "FD02", "FD03", "FD04");
+
+	/** 요금을 모르면 공연 대표 구간(설정값)으로 채우는 중분류: VE06(공연시설), EV02(공연) */
+	private static final Set<String> PERFORMANCE_CLASS2_CODES = Set.of("VE06", "EV02");
+
+	/** 카페로 세는 중분류: FD05(카페·찻집). 식사 단가가 아니라 카페 단가로 센다 */
+	private static final Set<String> CAFE_CLASS2_CODES = Set.of("FD05");
 
 	/**
 	 * 기타(레저)를 넣는 장소: 레저스포츠(LS)·체험관광(EX) 대분류, 테마공원(VE02) 중분류.
@@ -143,28 +155,26 @@ class CostCalculator {
 					.put(share.getIndustry(), share.getSharePct());
 		}
 
-		BigDecimal stayDays = BigDecimal.valueOf(Math.max(1, properties.referenceStayDays()));
 		Map<ExpenseItem, int[]> bounds = new EnumMap<>(ExpenseItem.class);
 		for (CostStatsRepository.MonthStat month : months) {
 			Map<Industry, BigDecimal> shares = sharesByMonth.get(month.getYm());
 			if (shares == null) {
 				continue;
 			}
-			// 그 달 해당 국적 방문자 1인 평균 카드 소비 = (전체 소비액 × 소비 비율) ÷ (전체 방문자 × 방문 비율)
+			// 그 달 해당 국적 1인 1일 카드 소비 = (전체 소비액 × 소비 비율) ÷ (전체 방문자 × 방문 비율). 방문자 수가 일자별 합계라 이미 1일 기준이다
 			BigDecimal numerator = BigDecimal.valueOf(month.getTotalSpendKrw()).multiply(month.getSpendSharePct());
 			BigDecimal denominator = BigDecimal.valueOf(month.getTotalVisitors()).multiply(month.getVisitorSharePct());
 			if (denominator.signum() <= 0) {
 				continue;
 			}
 			usedMonths.add(month.getYm());
-			BigDecimal perVisitor = numerator.divide(denominator, MathContext.DECIMAL64);
+			BigDecimal perVisitorDay = numerator.divide(denominator, MathContext.DECIMAL64);
 			for (Map.Entry<ExpenseItem, Set<Industry>> entry : STAT_ITEMS.entrySet()) {
 				BigDecimal sharePct = entry.getValue().stream()
 						.map(shares::get)
 						.filter(java.util.Objects::nonNull)
 						.reduce(BigDecimal.ZERO, BigDecimal::add);
-				int perDay = perVisitor.multiply(sharePct).divide(HUNDRED, MathContext.DECIMAL64)
-						.divide(stayDays, MathContext.DECIMAL64)
+				int perDay = perVisitorDay.multiply(sharePct).divide(HUNDRED, MathContext.DECIMAL64)
 						.setScale(0, RoundingMode.HALF_UP).intValue();
 				int[] bound = bounds.computeIfAbsent(entry.getKey(), item -> new int[] {perDay, perDay});
 				bound[0] = Math.min(bound[0], perDay);
@@ -187,21 +197,29 @@ class CostCalculator {
 		return sums;
 	}
 
-	/** 일자별 식비 범위 = 식사 수(식사 일정 수, 적어도 두 끼) × 1끼 단가 범위 */
+	/** 일자별 식비 범위 = 식사 수(식사 일정 수, 적어도 두 끼) × 1끼 단가 범위 + 카페 수 × 카페 1곳 단가 범위 */
 	private Map<Long, CostEstimate.Range> foodByDay(List<TripDay> days,
 			List<TripScheduleRepository.ItemRef> scheduleItems) {
 		int min = Math.max(0, properties.mealPriceMinKrw());
 		int max = Math.max(min, properties.mealPriceMaxKrw());
 		CostEstimate.Range perMeal = new CostEstimate.Range(min, max);
+		int cafeMin = Math.max(0, properties.cafePriceMinKrw());
+		int cafeMax = Math.max(cafeMin, properties.cafePriceMaxKrw());
+		CostEstimate.Range perCafe = new CostEstimate.Range(cafeMin, cafeMax);
 		Map<Long, Integer> mealCounts = new HashMap<>();
+		Map<Long, Integer> cafeCounts = new HashMap<>();
 		for (TripScheduleRepository.ItemRef item : scheduleItems) {
 			if (isMeal(item)) {
 				mealCounts.merge(item.getDayId(), 1, Integer::sum);
+			} else if (isCafe(item)) {
+				cafeCounts.merge(item.getDayId(), 1, Integer::sum);
 			}
 		}
 		Map<Long, CostEstimate.Range> byDay = new HashMap<>();
 		for (TripDay day : days) {
-			byDay.put(day.getId(), perMeal.times(Math.max(MIN_MEALS_PER_DAY, mealCounts.getOrDefault(day.getId(), 0))));
+			CostEstimate.Range meals = perMeal.times(Math.max(MIN_MEALS_PER_DAY, mealCounts.getOrDefault(day.getId(), 0)));
+			CostEstimate.Range cafes = perCafe.times(cafeCounts.getOrDefault(day.getId(), 0));
+			byDay.put(day.getId(), meals.plus(cafes));
 		}
 		return byDay;
 	}
@@ -214,18 +232,42 @@ class CostCalculator {
 		return LEISURE_CLASS1_CODES.contains(item.getClass1Code()) || LEISURE_CLASS2_CODES.contains(item.getClass2Code());
 	}
 
+	/** 요금 유형이 미상이라 무료인지 유료인지 단서가 없는 장소 */
+	private static boolean isFeeUnclear(TripScheduleRepository.ItemRef item) {
+		return item.getFeeType() == FeeType.UNKNOWN;
+	}
+
+	/** 요금 유형이 상이(공연별·전시별로 다름)라 성인 요금이 하나로 정해지지 않는 장소. 미상은 단서가 없어 포함하지 않는다 */
+	private static boolean isFeeVaries(TripScheduleRepository.ItemRef item) {
+		return item.getFeeType() == FeeType.VARIES;
+	}
+
+	/** 중분류 코드별 성인 입장료 범위 (표본이 충분한 중분류만) */
+	private Map<String, CostEstimate.Range> classFeeRanges() {
+		Map<String, CostEstimate.Range> ranges = new HashMap<>();
+		for (TripScheduleRepository.ClassFeeRange row : schedule.findClassFeeRanges(properties.feeEstimateMinSamples())) {
+			ranges.put(row.getClass2Code(), new CostEstimate.Range(row.getMinKrw(), row.getMaxKrw()));
+		}
+		return ranges;
+	}
+
 	private static boolean isMeal(TripScheduleRepository.ItemRef item) {
 		return item.getMealType() != null || MEAL_CLASS2_CODES.contains(item.getClass2Code());
+	}
+
+	/** 식사 자리가 아닌 카페·찻집 */
+	private static boolean isCafe(TripScheduleRepository.ItemRef item) {
+		return !isMeal(item) && CAFE_CLASS2_CODES.contains(item.getClass2Code());
 	}
 
 	/** 일자별 입장료 범위와 성인 요금을 모르는 장소 수 (무료 장소 제외) */
 	private record Fees(Map<Long, CostEstimate.Range> byDay, int unknownPlaces) {
 	}
 
-	/** 일자별 입장료 범위 (식사 자리는 식비로 보므로 뺀다) */
+	/** 일자별 입장료 범위 (식사 자리와 카페는 식비로, 쇼핑 장소는 쇼핑으로 보므로 뺀다) */
 	private Fees feeByDay(List<TripScheduleRepository.ItemRef> scheduleItems) {
 		List<TripScheduleRepository.ItemRef> items = scheduleItems.stream()
-				.filter(item -> !isMeal(item))
+				.filter(item -> !isMeal(item) && !isCafe(item) && !isShopping(item))
 				.toList();
 		if (items.isEmpty()) {
 			return new Fees(Map.of(), 0);
@@ -242,19 +284,45 @@ class CostCalculator {
 				adultAmounts.computeIfAbsent(fee.getPlaceId(), id -> new ArrayList<>()).add(fee.getAmountKrw());
 			}
 		}
-		// 성인 요금 범위. 성인 요금 정보가 없는 장소는 0원으로 본다
+		// 성인 요금 범위. 성인 요금 정보가 없는 장소는 0원으로 보되, 상이·미상 장소는 중분류 통계가 있으면 그 범위로 채운다
+		Map<String, CostEstimate.Range> classRanges = classFeeRanges();
 		Map<Long, CostEstimate.Range> feeByPlace = new HashMap<>();
 		adultAmounts.forEach((placeId, list) ->
 				feeByPlace.put(placeId, new CostEstimate.Range(Collections.min(list), Collections.max(list))));
 
+		CostEstimate.Range performanceRange = new CostEstimate.Range(Math.max(0, properties.performanceFeeMinKrw()),
+				Math.max(properties.performanceFeeMinKrw(), properties.performanceFeeMaxKrw()));
+		Map<Long, CostEstimate.Range> estimatedByPlace = new HashMap<>();
+		Map<Long, CostEstimate.Range> ceilingByPlace = new HashMap<>();
+		for (TripScheduleRepository.ItemRef item : items) {
+			boolean varies = isFeeVaries(item);
+			if ((!varies && !isFeeUnclear(item)) || feeByPlace.containsKey(item.getPlaceId())) {
+				continue;
+			}
+			CostEstimate.Range range = classRanges.get(item.getClass2Code());
+			if (range == null && PERFORMANCE_CLASS2_CODES.contains(item.getClass2Code())) {
+				range = performanceRange;
+			}
+			if (range == null) {
+				continue;
+			}
+			if (varies) {
+				estimatedByPlace.put(item.getPlaceId(), range);
+			} else {
+				ceilingByPlace.put(item.getPlaceId(), new CostEstimate.Range(0, range.max()));
+			}
+		}
+
 		Map<Long, CostEstimate.Range> byDay = new HashMap<>();
 		for (TripScheduleRepository.ItemRef item : items) {
-			byDay.merge(item.getDayId(), feeByPlace.getOrDefault(item.getPlaceId(), CostEstimate.Range.ZERO),
-					CostEstimate.Range::plus);
+			CostEstimate.Range fee = feeByPlace.getOrDefault(item.getPlaceId(),
+					estimatedByPlace.getOrDefault(item.getPlaceId(),
+							ceilingByPlace.getOrDefault(item.getPlaceId(), CostEstimate.Range.ZERO)));
+			byDay.merge(item.getDayId(), fee, CostEstimate.Range::plus);
 		}
-		// 성인 요금을 모르는 유료·상이·미상 장소 (0원으로 계산했다)
+		// 성인 요금을 모르는 유료·상이·미상 장소 (상이를 분류 통계로 채운 장소는 뺀다. 미상은 하한 0원으로 두므로 센다)
 		int unknownPlaces = (int) placeIds.stream()
-				.filter(id -> !freePlaces.contains(id) && !feeByPlace.containsKey(id))
+				.filter(id -> !freePlaces.contains(id) && !feeByPlace.containsKey(id) && !estimatedByPlace.containsKey(id))
 				.count();
 		return new Fees(byDay, unknownPlaces);
 	}
