@@ -5,13 +5,10 @@
 
 ## 동작
 
-1. **수집**: 매일 11:30~17:30(서울) 매시에 최근 7일(오늘 포함) 중 통화가 다 차지 않은 날(한 통화만 빠진 날 포함)을 채운다. 고시 환율(매매기준율)을 받아 `exchange_rates`에 저장하고, 같은 날을 다시 받으면 값을 갱신한다
-   - 한 번 실패해도(인증키 오류·한도 초과·장애) 다음 실행이 빠진 날을 다시 받는다. 호출이 실패하면 그 실행의 남은 날은 건너뛴다
-   - 다 찬 날과 고시가 없던 지난 날(주말·공휴일)은 다시 부르지 않는다. 오늘은 고시 전일 수 있어 비어 있어도 다음 실행에 다시 본다
-2. **시작 시 채우기**: 서버를 켤 때도 같은 채우기를 한다. 별도 스레드에서 돌아서 서버 시작을 붙잡지 않는다
-3. **상태 확인**: 채우기가 끝날 때마다 통화별 최근 고시일을 본다. 저장된 환율이 없으면 `ERROR` 로그(`저장된 환율이 없습니다 …`, 외화 요청이 503인 상태), 7일(`stale-days`)보다 오래되면 `WARN` 로그를 남긴다. 인증키가 없을 때도 이 확인은 한다
-4. **환산**: 오늘(서울) 이전 가장 최근 고시 환율을 쓴다. 주말·공휴일·고시 전(오전 11시 전)에는 직전 영업일 값이다
-5. **표시 통화**: 요청 헤더 `X-Currency`(KRW·JPY·USD·EUR)로 받는다. 없으면 `KRW`, 다른 값이면 `400 INVALID_REQUEST` (API 명세 공통 규칙). 예상 경비 API(`GET /api/trips/{tripId}/cost-estimate`)가 금액을 그 통화로 바꿔 준다
+1. **수집**: 평일 11:30·16:30(서울)에 그날 고시 환율(매매기준율)을 받아 `exchange_rates`에 저장한다. 같은 날을 다시 받으면 값을 갱신한다
+2. **시작 시 채우기**: 서버를 켤 때 최근 7일 중 통화가 다 차지 않은 날(한 통화만 빠진 날 포함)을 채운다. 별도 스레드에서 돌아서 서버 시작을 붙잡지 않는다
+3. **환산**: 오늘(서울) 이전 가장 최근 고시 환율을 쓴다. 주말·공휴일·고시 전(오전 11시 전)에는 직전 영업일 값이다
+4. **표시 통화**: 요청 헤더 `X-Currency`(KRW·JPY·USD·EUR)로 받는다. 없으면 `KRW`, 다른 값이면 `400 INVALID_REQUEST` (API 명세 공통 규칙). 예상 경비 API(`GET /api/trips/{tripId}/cost-estimate`)가 금액을 그 통화로 바꿔 준다
 
 수집이나 저장에 실패해도 서버는 계속 돌고 로그만 남는다. 마지막으로 저장한 환율로 계속 환산한다.
 
@@ -21,15 +18,14 @@
 
 | 환경변수 | 설명 |
 |------|------|
-| `KOREAEXIM_API_KEY` | 한국수출입은행 인증키. 없으면 서버는 뜨지만 환율을 수집하지 않고 경고 로그를 남긴다. 키가 틀리면 수집 로그에 `결과 코드 3 (인증키 오류 …)`이 찍힌다 |
+| `KOREAEXIM_API_KEY` | 한국수출입은행 인증키. 없으면 서버는 뜨지만 환율을 수집하지 않고 경고 로그만 남긴다 |
 
 | `application.properties` | 기본값 | 설명 |
 |------|------|------|
 | `koready.koreaexim.base-url` | `https://oapi.koreaexim.go.kr` | API 주소 |
 | `koready.koreaexim.connect-timeout` · `read-timeout` | `3s` · `5s` | 시간 제한 |
-| `koready.exchange.collect-cron` | `0 30 11-17 * * *` | 빠진 날을 채우는 시각 (서울) |
-| `koready.exchange.backfill-days` | `7` | 채우는 일수, 오늘 포함 (0이면 서버 시작 때 안 채우고 스케줄은 오늘만 받음) |
-| `koready.exchange.stale-days` | `7` | 최근 고시일이 이보다 오래되면 경고 로그 |
+| `koready.exchange.collect-cron` | `0 30 11,16 * * MON-FRI` | 수집 시각 (서울) |
+| `koready.exchange.backfill-days` | `7` | 서버 시작 때 채우는 일수 (0이면 안 채움) |
 
 적재 모드(`loader` 프로필)에서는 수집하지 않는다.
 
@@ -61,7 +57,7 @@ domain/exchange/
 ├── config/ExchangeProperties.java   # koready.exchange.* 설정
 ├── entity/ExchangeRate.java         # 고시일 × 통화 1행, 1단위당 원화
 ├── repository/ExchangeRateRepository.java
-├── service/ExchangeRateCollector.java   # 빠진 날 채우기(스케줄·시작 시)·상태 확인 로그
+├── service/ExchangeRateCollector.java   # 수집·시작 시 채우기
 └── service/ExchangeService.java         # rate · krwPerUnit · fromKrw · toKrw
 ```
 
@@ -71,7 +67,7 @@ domain/exchange/
 
 ## 확인 방법
 
-1. `./gradlew test`: 인증키 없이도 통과한다 (수집은 건너뛴다). `KoreaEximClientTest`가 응답 읽기, `ExchangeRateCollectorTest`가 실패 후 다시 채우기·상태 로그, `ExchangeServiceTest`가 환산·503을 확인한다
+1. `./gradlew test`: 인증키 없이도 통과한다 (수집은 건너뛴다). `KoreaEximClientTest`가 응답 읽기를 확인한다
 2. 인증키를 넣고 실행한다
 
    ```bash
