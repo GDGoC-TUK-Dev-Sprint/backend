@@ -31,22 +31,6 @@ public interface TripScheduleRepository extends Repository<TripDay, Long> {
 			+ "from PlaceFee f where f.place.id in :placeIds")
 	List<FeeRow> findFees(Collection<Long> placeIds);
 
-	/**
-	 * 중분류별 성인 입장료 범위 통계. 장소마다 성인 요금의 최소·최대를 구하고, 하한은 최소값들의 하위 25%, 상한은 최대값들의 상위 75%다.
-	 * 성인 요금이 있는 장소가 minSamples곳 미만인 중분류는 나오지 않는다
-	 */
-	@Query(value = """
-			select p.class2_code as class2Code,
-			       cast(percentile_cont(0.25) within group (order by a.lo) as integer) as minKrw,
-			       cast(percentile_cont(0.75) within group (order by a.hi) as integer) as maxKrw
-			from (select f.place_id, min(f.amount_krw) as lo, max(f.amount_krw) as hi
-			      from place_fees f where f.audience = 'ADULT' group by f.place_id) a
-			join places p on p.id = a.place_id
-			group by p.class2_code
-			having count(*) >= :minSamples
-			""", nativeQuery = true)
-	List<ClassFeeRange> findClassFeeRanges(int minSamples);
-
 	interface LegFare {
 		Long getDayId();
 
@@ -65,14 +49,6 @@ public interface TripScheduleRepository extends Repository<TripDay, Long> {
 		String getClass1Code();
 
 		String getClass2Code();
-	}
-
-	interface ClassFeeRange {
-		String getClass2Code();
-
-		Integer getMinKrw();
-
-		Integer getMaxKrw();
 	}
 
 	interface FeeRow {
