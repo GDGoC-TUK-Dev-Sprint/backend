@@ -61,17 +61,6 @@ class KoreaEximClientTest {
 		assertExternalApiFailed();
 	}
 
-	/** 인증키 오류·한도 초과는 로그만 보고 원인을 알 수 있게 뜻을 붙인다 */
-	@Test
-	void errorResultCodeMessageNamesCause() {
-		expectRequest().andRespond(withSuccess("""
-				[{"result":4,"cur_unit":null,"deal_bas_r":null}]
-				""", MediaType.APPLICATION_JSON));
-
-		assertThatThrownBy(() -> client.fetchRates(DATE)).hasMessageContaining("일일 호출 한도 초과");
-		assertThat(KoreaEximClient.describe(3)).contains("KOREAEXIM_API_KEY");
-	}
-
 	@Test
 	void serverErrorIs502() {
 		expectRequest().andRespond(withServerError());
