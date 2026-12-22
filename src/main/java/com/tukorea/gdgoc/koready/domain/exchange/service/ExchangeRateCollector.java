@@ -27,7 +27,7 @@ import org.springframework.stereotype.Component;
 /**
  * 한국수출입은행 환율을 받아 {@code exchange_rates}에 저장한다.
  * <ul>
- *   <li>정해진 시각({@code koready.exchange.collect-cron})마다 최근 {@code backfill-days}일(오늘 포함) 중 통화가 다 차지 않은 날을 채운다.
+ *   <li>정해진 시각({@code koready.exchange.collect-cron})마다 최근 {@code backfill-days}일(오늘 포함) 중 통화가 다 차지 않은 날을 오늘부터 거꾸로 채운다.
  *       한 번 실패해도 다음 실행이 빠진 날을 다시 받는다 (오늘만 받으면 그날 실패가 서버를 다시 켤 때까지 남는다)</li>
  *   <li>서버를 켤 때도 같은 채우기를 한다. 서버 시작을 붙잡지 않게 따로 돈다</li>
  *   <li>지난 날인데 고시가 없던 날(주말·공휴일)은 기억해 두고 다시 부르지 않는다. 오늘은 고시 전일 수 있어 기억하지 않는다</li>
@@ -78,14 +78,14 @@ public class ExchangeRateCollector {
 	}
 
 	/**
-	 * 오늘부터 {@code days}일 거슬러 올라가 통화가 다 차지 않은 날을 오래된 날부터 채우고, 저장한 환율 수를 돌려준다
-	 * (한 통화만 빠진 날도 다시 받는다). API 호출이 실패하면 남은 날도 실패할 것이라(인증키 오류·한도 초과·장애) 거기서 멈추고 다음 실행에 맡긴다.
+	 * 오늘부터 {@code days}일 거슬러 올라가 통화가 다 차지 않은 날을 채우고, 저장한 환율 수를 돌려준다 (한 통화만 빠진 날도 다시 받는다).
+	 * 환산은 가장 최근 환율을 쓰므로 오늘부터 받는다. 한 날이 실패해도 나머지 날은 계속 받고, 실패한 날은 다음 실행이 다시 받는다.
 	 */
 	int fillMissingDays(int days) {
 		LocalDate today = LocalDate.now(clock);
 		noRateDays.removeIf(date -> date.isBefore(today.minusDays(days)));
 		int saved = 0;
-		for (int daysAgo = days - 1; daysAgo >= 0; daysAgo--) {
+		for (int daysAgo = 0; daysAgo < days; daysAgo++) {
 			LocalDate date = today.minusDays(daysAgo);
 			if (noRateDays.contains(date)) {
 				continue;
@@ -96,8 +96,7 @@ public class ExchangeRateCollector {
 				}
 				saved += fetchAndSave(date);
 			} catch (FetchFailedException e) {
-				log.warn("{} 환율 수집 실패, 남은 날은 다음 수집 때 다시 받습니다: {}", date, e.getMessage());
-				break;
+				log.warn("{} 환율 수집 실패, 다음 수집 때 다시 받습니다: {}", date, e.getMessage());
 			} catch (RuntimeException e) {
 				log.warn("{} 환율 채우기 실패: {}", date, e.getMessage(), e);
 			}

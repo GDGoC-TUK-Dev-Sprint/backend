@@ -59,7 +59,8 @@ public class KoreaEximClient {
 	}
 
 	/**
-	 * 그 고시일의 통화 코드({@code USD}, {@code JPY} …)별 1단위당 원화 (JPY는 1엔 기준). 고시가 없는 날은 빈 맵.
+	 * 그 고시일의 통화 코드({@code USD}, {@code JPY} …)별 1단위당 원화 (JPY는 1엔 기준). 고시가 없는 날(응답 {@code []})은 빈 맵.
+	 * 본문이 비었거나 환율을 하나도 읽지 못하면 고시가 없는 날과 구분되게 실패로 본다.
 	 * 어떤 통화를 저장할지는 부르는 쪽이 정한다.
 	 */
 	public Map<String, BigDecimal> fetchRates(LocalDate date) {
@@ -71,7 +72,10 @@ public class KoreaEximClient {
 					.uri(PATH + "?authkey={authKey}&searchdate={date}&data=AP01", authKey, date.format(SEARCH_DATE))
 					.retrieve()
 					.body(String.class);
-			RateItem[] items = text == null || text.isBlank() ? new RateItem[0] : JSON.readValue(text, RateItem[].class);
+			if (text == null || text.isBlank()) {
+				throw failed("빈 응답");
+			}
+			RateItem[] items = JSON.readValue(text, RateItem[].class);
 			Map<String, BigDecimal> rates = new LinkedHashMap<>();
 			for (RateItem item : items) {
 				if (item.result() != null && item.result() != SUCCESS) {
@@ -82,6 +86,9 @@ public class KoreaEximClient {
 				if (rate != null) {
 					rates.put(rate.currencyCode(), rate.krwPerUnit());
 				}
+			}
+			if (items.length > 0 && rates.isEmpty()) {
+				throw failed("읽을 수 있는 환율 없음");
 			}
 			return rates;
 		} catch (ApiException e) {

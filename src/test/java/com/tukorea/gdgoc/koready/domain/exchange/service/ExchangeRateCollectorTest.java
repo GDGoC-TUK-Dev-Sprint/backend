@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -28,6 +29,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 /**
  * 환율 수집. 오늘은 2026-12-21(월)이고, 채우는 일수 3이면 12-19(토)·12-20(일)·12-21(월)을 본다.
@@ -70,16 +72,25 @@ class ExchangeRateCollectorTest {
 		verify(rates, times(3)).save(any());
 	}
 
-	/** 호출이 실패하면(인증키 오류·한도 초과·장애) 그 실행의 남은 날은 부르지 않는다 */
+	/** 환산은 최근 환율을 쓰므로 오늘부터 받는다 */
 	@Test
-	void fetchFailureStopsRemainingDays() {
-		when(client.fetchRates(SATURDAY)).thenThrow(new ApiException(ErrorCode.EXTERNAL_API_FAILED, "결과 코드 3"));
+	void fetchesTodayFirst() {
+		collector.fillMissingDays(3);
 
-		assertThat(collector.fillMissingDays(3)).isZero();
+		InOrder order = inOrder(client);
+		order.verify(client).fetchRates(TODAY);
+		order.verify(client).fetchRates(SUNDAY);
+		order.verify(client).fetchRates(SATURDAY);
+	}
 
-		verify(client, never()).fetchRates(SUNDAY);
-		verify(client, never()).fetchRates(TODAY);
-		verify(rates, never()).save(any());
+	/** 지난 날 하나가 계속 실패해도 오늘과 나머지 날은 받는다 */
+	@Test
+	void failureOfOneDayDoesNotStopOtherDays() {
+		when(client.fetchRates(SUNDAY)).thenThrow(new ApiException(ErrorCode.EXTERNAL_API_FAILED, "HTTP 500"));
+		when(client.fetchRates(TODAY)).thenReturn(RATES);
+		when(client.fetchRates(SATURDAY)).thenReturn(RATES);
+
+		assertThat(collector.fillMissingDays(3)).isEqualTo(6);
 	}
 
 	@Test
