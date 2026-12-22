@@ -75,7 +75,8 @@ public class KoreaEximClient {
 			Map<String, BigDecimal> rates = new LinkedHashMap<>();
 			for (RateItem item : items) {
 				if (item.result() != null && item.result() != SUCCESS) {
-					throw new ApiException(ErrorCode.EXTERNAL_API_FAILED, "한국수출입은행 환율 오류 결과 코드: " + item.result());
+					throw new ApiException(ErrorCode.EXTERNAL_API_FAILED,
+							"한국수출입은행 환율 오류 결과 코드 " + item.result() + " (" + describe(item.result()) + ")");
 				}
 				Rate rate = toRate(item);
 				if (rate != null) {
@@ -91,6 +92,16 @@ public class KoreaEximClient {
 			// 원인 예외는 넘기지 않는다: 연결 실패 메시지에 인증키가 든 요청 URL이 들어 있다
 			throw failed(e.getClass().getSimpleName());
 		}
+	}
+
+	/** 결과 코드 뜻 (로그에서 원인을 바로 알게) */
+	static String describe(int result) {
+		return switch (result) {
+			case 2 -> "DATA 코드 오류";
+			case 3 -> "인증키 오류: KOREAEXIM_API_KEY를 확인하세요";
+			case 4 -> "일일 호출 한도 초과";
+			default -> "알 수 없는 코드";
+		};
 	}
 
 	private static ApiException failed(String reason) {
