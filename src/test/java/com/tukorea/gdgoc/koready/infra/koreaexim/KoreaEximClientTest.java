@@ -52,6 +52,23 @@ class KoreaEximClientTest {
 		assertThat(client.fetchRates(DATE)).isEmpty();
 	}
 
+	/** 빈 맵을 주면 부르는 쪽이 휴일로 기억해 다시 받지 않는다 */
+	@Test
+	void blankBodyIs502() {
+		expectRequest().andRespond(withSuccess("", MediaType.APPLICATION_JSON));
+
+		assertExternalApiFailed();
+	}
+
+	@Test
+	void unreadableRatesAre502() {
+		expectRequest().andRespond(withSuccess("""
+				[{"result":1,"cur_unit":"USD","deal_bas_r":"-"}]
+				""", MediaType.APPLICATION_JSON));
+
+		assertExternalApiFailed();
+	}
+
 	@Test
 	void errorResultCodeIs502() {
 		expectRequest().andRespond(withSuccess("""
