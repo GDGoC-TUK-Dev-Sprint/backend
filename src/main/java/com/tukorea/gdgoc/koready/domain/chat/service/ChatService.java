@@ -43,7 +43,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * 챗봇 답변: 내 여행과 질문에 맞을 만한 장소를 찾아 LLM에 보내고, LLM이 고른 장소를 카드로 만든다.
- * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함·넣을 일자는 서버가 채운다. 후보에 없는 번호는 버린다.
+ * LLM은 장소를 번호로만 고르고, 카드의 이름·거리·일정 포함은 서버가 채운다. 후보에 없는 번호는 버린다.
  * LLM을 기다리는 동안 DB 연결을 잡지 않게 이 클래스에는 트랜잭션을 두지 않는다 ({@code spring.jpa.open-in-view}도 끈다).
  */
 @Slf4j
@@ -56,7 +56,6 @@ public class ChatService {
 	private final ExchangeService exchangeService;
 	private final PlaceSearchService placeSearchService;
 	private final ChatPlaceReader placeReader;
-	private final ChatDayFinder dayFinder;
 	private final EstimatedLegRouter legRouter;
 	private final LlmClient llmClient;
 	private final ChatMessageRepository chatMessages;
@@ -148,13 +147,11 @@ public class ChatService {
 				.filter(pick -> candidates.containsKey(pick.placeId()) && used.add(pick.placeId()))
 				.limit(ChatPrompt.MAX_PLACES)
 				.map(pick -> {
-					ChatPlace candidate = candidates.get(pick.placeId());
-					PlaceSummary place = candidate.summary();
+					PlaceSummary place = candidates.get(pick.placeId()).summary();
 					return new RecommendedPlace(place, pick.summary(),
 							pick.tags().stream().filter(Objects::nonNull).limit(ChatPrompt.MAX_TAGS).toList(),
 							trip == null ? null : reference(trip, place, now),
-							trip == null ? null : trip.find(place.placeId()),
-							trip == null ? null : dayFinder.find(trip, candidate, now));
+							trip == null ? null : trip.find(place.placeId()));
 				})
 				.toList();
 	}

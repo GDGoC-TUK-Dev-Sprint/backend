@@ -43,9 +43,8 @@ class ChatPlaceReader {
 		return documents.stream()
 				.map(document -> {
 					Place place = found.get(document.placeId());
-					OpeningHours placeHours = hours.get(place.getId());
-					return new ChatPlace(PlaceSummary.of(place, language), placeHours, place.getStayMinutes(),
-							facts(place, document.content(), placeHours.now(now)));
+					return new ChatPlace(PlaceSummary.of(place, language),
+							facts(place, document.content(), hours.get(place.getId()).now(now)));
 				})
 				.toList();
 	}

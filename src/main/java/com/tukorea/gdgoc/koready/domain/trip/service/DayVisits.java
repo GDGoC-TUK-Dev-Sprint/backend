@@ -9,8 +9,7 @@ import java.time.LocalTime;
 import java.util.List;
 
 /**
- * 하루에 들르는 곳과 도착 시각. 일정에 장소를 넣을 자리를 찾는다. 챗봇이 알려 주는 일자와 실제로 넣는 자리가 어긋나지 않게
- * 둘 다 이것으로 계산한다.
+ * 하루에 들르는 곳과 도착 시각. 일정에 장소를 넣을 자리를 찾는다.
  */
 public record DayVisits(LatLng stay, LocalDate date, List<Visit> visits) {
 
