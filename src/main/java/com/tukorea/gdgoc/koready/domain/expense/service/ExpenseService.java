@@ -1,7 +1,6 @@
 package com.tukorea.gdgoc.koready.domain.expense.service;
 
 import com.tukorea.gdgoc.koready.domain.exchange.service.ExchangeService;
-import com.tukorea.gdgoc.koready.domain.expense.config.ExpenseProperties;
 import com.tukorea.gdgoc.koready.domain.expense.dto.CostEstimateResponse;
 import com.tukorea.gdgoc.koready.domain.expense.dto.CostEstimateResponse.BudgetStatus;
 import com.tukorea.gdgoc.koready.domain.expense.dto.MoneyRange;
@@ -37,7 +36,6 @@ public class ExpenseService {
 	private final CostCalculator calculator;
 	private final TripCostEstimateRepository costEstimates;
 	private final ExchangeService exchangeService;
-	private final ExpenseProperties properties;
 
 	/**
 	 * 예상 경비 화면. 동선을 만들기 전이면 {@code 409 ROUTE_NOT_CREATED}, 외화 환율이 없으면 {@code 503 EXCHANGE_RATE_UNAVAILABLE}
@@ -102,7 +100,7 @@ public class ExpenseService {
 					item,
 					scaled(range, multiplier, converter),
 					sharePct(range.mid(), totalMid),
-					ExpenseLabels.source(estimate.sources().get(item), properties.referenceStayDays(), language).name()));
+					ExpenseLabels.source(estimate.sources().get(item), language).name()));
 		}
 
 		long peakMid = estimate.days().stream().mapToLong(day -> day.total().mid()).max().orElse(0);
@@ -213,8 +211,8 @@ public class ExpenseService {
 		}
 		if (estimate.sources().containsValue(CostEstimate.Source.MEAL_PRICE)) {
 			result.add(new CostEstimateResponse.Limitation("MEAL_PRICE_ASSUMED", language.pick(
-					"식비는 하루 두 끼(식사 일정이 더 많으면 그 수)에 1끼 단가를 가정해 곱한 값이에요. 카페·간이음식은 식비에 넣지 않았어요.",
-					"Food is two meals a day (or more if planned) times an assumed price per meal. Cafes and snack places are not counted.")));
+					"식비는 하루 두 끼(식사 일정이 더 많으면 그 수)에 1끼 단가를 가정해 곱하고, 카페는 1곳당 단가를 가정해 더한 값이에요. 간이음식은 식사로 세었어요.",
+					"Food is two meals a day (or more if planned) times an assumed price per meal, plus an assumed price per cafe visit. Snack places are counted as meals.")));
 		}
 		if (estimate.sources().containsValue(CostEstimate.Source.NO_DATA)) {
 			result.add(new CostEstimateResponse.Limitation("NO_CARD_STATS", language.pick(
