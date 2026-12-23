@@ -84,7 +84,7 @@ public class ChatService {
 		List<ChatPlace> places = placeReader.read(documents(request.message(), history, trip, now.toLocalDate()),
 				language, now);
 		ChatAnswer answer = llmClient.ask(ChatPrompt.system(language),
-				ChatPrompt.user(request.message(), history, trip, places, now), ChatAnswer.class);
+				ChatPrompt.user(request.message(), history, trip, places, now, language), ChatAnswer.class);
 		List<RecommendedPlace> recommended = recommended(answer, places, trip, now);
 		String reply = answer.addToTrip() && !recommended.isEmpty() ? ChatAddGuide.reply(trip, recommended, language)
 				: answer.reply();

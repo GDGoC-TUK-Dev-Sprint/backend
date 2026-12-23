@@ -148,7 +148,8 @@ class ChatMessageTest {
 		assertThat(read(result, "$.places[1].inTrip")).isNull();
 		assertThat(read(result, "$.places[1].reference.type")).isEqualTo("NEXT_ITEM");
 		assertThat(read(result, "$.places[1].reference.label")).isEqualTo(name);
-		assertThat(sentToLlm()).contains("다음 일정: " + name, "1일차 2026-11-10(화)", "내 일정: 1일차에 있음");
+		assertThat(sentToLlm()).contains("다음 일정: " + name, "1일차 2026-11-10(화)", "내 일정: 1일차에 있음",
+				"일정에 넣는 방법: 없음");
 	}
 
 	/** "내일 첫 번째 장소 입장료"처럼 이름 없이 물어도 답할 수 있게, 검색에 안 걸린 내 일정의 장소도 보낸다 */
@@ -201,7 +202,7 @@ class ChatMessageTest {
 
 		assertThat(read(result, "$.places[0].reference.type")).isEqualTo("STAY");
 		assertThat(read(result, "$.places[0].reference.label")).isEqualTo("명동");
-		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다");
+		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다", "일정에 넣는 방법: 장소 선택 화면에서 '담기'를");
 	}
 
 	/** 챗봇은 일정을 바꾸지 않는다. 넣어 달라고 하면 서버가 안내한다 */
@@ -217,6 +218,17 @@ class ChatMessageTest {
 	}
 
 	@Test
+	void saysOnlyAlreadyInItinerary() {
+		long tripId = createTrip(userId);
+		insertItem(insertDay(tripId, "2026-11-10"), 1, places.get(0), "09:30");
+		jdbc.update("UPDATE places SET name_ko = '장소' || id WHERE id = ?", places.get(0));
+		answer(true, places.get(0));
+
+		assertThat(read(ask(tripId, "일정에 넣어줘"), "$.reply"))
+				.isEqualTo("장소%d: 이미 1일차 일정에 있어요.".formatted(places.get(0)));
+	}
+
+	@Test
 	void guidesHowToPickBeforeRouteIsCreated() {
 		answer(true, places.get(0));
 
@@ -225,7 +237,7 @@ class ChatMessageTest {
 				.isEqualTo("장소 선택 화면에서 '담기'를 누르고 동선을 만들면 일정에 들어가요.");
 	}
 
-	/** 어느 장소인지 몰라 되묻는 답은 그대로 준다 */
+	/** 어느 장소인지 몰라 고른 장소가 없으면 LLM의 답을 그대로 준다 */
 	@Test
 	void keepsReplyWhenPlaceToAddIsUnknown() {
 		answer(true);

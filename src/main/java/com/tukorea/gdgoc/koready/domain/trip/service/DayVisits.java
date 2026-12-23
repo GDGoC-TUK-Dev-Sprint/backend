@@ -23,7 +23,7 @@ public record DayVisits(LatLng stay, LocalDate date, List<Visit> visits) {
 	 * @param index 앞에 남는 항목 수 (0이면 맨 앞)
 	 * @param detourM 넣어서 더 돌아가는 직선거리
 	 */
-	public record Insertion(int index, long detourM) {
+	record Insertion(int index, long detourM) {
 	}
 
 	public static DayVisits of(TripDayResponse day) {
@@ -40,7 +40,7 @@ public record DayVisits(LatLng stay, LocalDate date, List<Visit> visits) {
 	}
 
 	/** 하루 최대 장소 수와 견주는 장소 수. 동선 만들기처럼 식사 자리는 세지 않는다 */
-	public long placeCount() {
+	long placeCount() {
 		return visits.stream().filter(visit -> !visit.meal()).count();
 	}
 
@@ -59,7 +59,7 @@ public record DayVisits(LatLng stay, LocalDate date, List<Visit> visits) {
 	}
 
 	/** 가장 덜 돌아가는 자리 (같으면 앞). 이미 도착한 항목보다 앞에는 넣지 않는다 */
-	public Insertion leastDetour(LatLng place, LocalDateTime now) {
+	Insertion leastDetour(LatLng place, LocalDateTime now) {
 		Insertion best = null;
 		for (int i = arrivedBy(now); i <= visits.size(); i++) {
 			LatLng before = i == 0 ? stay : visits.get(i - 1).location();
