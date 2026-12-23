@@ -34,7 +34,8 @@ import org.springframework.stereotype.Component;
  *       한식·외국식·간이음식·주점인 일정) 수이고, 음식점을 넣지 못했거나 지운 날도 점심·저녁 두 끼는 센다.
  *       카페·찻집은 식사로 세지 않고 카페 수로 따로 센다</li>
  *   <li>기타: 레저 업종 카드 소비 통계(국적별 1일 1인)를 체험·레저 장소가 있는 날에만 넣는다. 의료·여행 업종은 넣지 않는다</li>
- *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다</li>
+ *   <li>쇼핑: 쇼핑 업종 카드 소비 통계(국적별 1일 1인)를 쇼핑 장소가 있는 날에만 넣는다. 그날 쇼핑 장소가 전문상가·시장·기타쇼핑시설
+ *       (SH05·SH06·SH07)뿐이면 가중치(설정값)를 곱해 줄이고, 백화점·쇼핑몰 같은 다른 쇼핑 장소가 하나라도 있으면 줄이지 않는다. 장소가 여럿이어도 하루에 한 번만 센다</li>
  *   <li>쇼핑·기타 공통: 방한 외국인 카드 소비 통계(국적별) → 1인 1일 소비 × 업종 비율. 데이터랩 방문자 수가 일자별 방문자 합계라 소비액 ÷ 방문자 수가 이미 1인 1일 금액이다
  *       (API 명세 25 "데이터랩 1인 1일 업종 금액"). 최근 월들의 최소~최대가 범위</li>
  *   <li>교통: 이동 구간(Leg) 운임 합계 (택시 요금은 계산하지 않는다). 최소=최대</li>
@@ -82,6 +83,12 @@ class CostCalculator {
 	/** 쇼핑을 넣는 장소: 쇼핑(SH) 대분류 전체 (백화점·쇼핑몰·면세점·전문상가·시장 등) */
 	private static final Set<String> SHOPPING_CLASS1_CODES = Set.of("SH");
 
+	/**
+	 * 쇼핑 통계에 가중치를 곱하는 중분류: SH05(전문매장/상가), SH06(시장), SH07(기타쇼핑시설: 팝업·브랜드 매장).
+	 * 쇼핑·기타 통계는 하루치라 장소 수와 상관없이 하루 한 번 센다
+	 */
+	private static final Set<String> REDUCED_SHOPPING_CLASS2_CODES = Set.of("SH05", "SH06", "SH07");
+
 	/** 식사 일정이 적어도 하루에 세는 식사 수 (점심·저녁) */
 	private static final int MIN_MEALS_PER_DAY = 2;
 
@@ -101,10 +108,9 @@ class CostCalculator {
 		int fareUnavailableLegs = (int) legs.stream().filter(leg -> leg.getFareKrw() == null).count();
 		List<TripScheduleRepository.ItemRef> scheduleItems = schedule.findItems(trip.getId());
 		Map<Long, CostEstimate.Range> foodByDay = foodByDay(days, scheduleItems);
-		Set<Long> shoppingDays = scheduleItems.stream()
+		Map<Long, Double> shoppingWeightByDay = scheduleItems.stream()
 				.filter(CostCalculator::isShopping)
-				.map(TripScheduleRepository.ItemRef::getDayId)
-				.collect(Collectors.toSet());
+				.collect(Collectors.toMap(TripScheduleRepository.ItemRef::getDayId, this::shoppingWeight, Math::max));
 		Set<Long> leisureDays = scheduleItems.stream()
 				.filter(CostCalculator::isLeisure)
 				.map(TripScheduleRepository.ItemRef::getDayId)
@@ -117,8 +123,11 @@ class CostCalculator {
 			for (ExpenseItem item : STAT_ITEMS.keySet()) {
 				items.put(item, statPerDay.getOrDefault(item, CostEstimate.Range.ZERO));
 			}
-			if (!shoppingDays.contains(day.getId())) {
+			Double shoppingWeight = shoppingWeightByDay.get(day.getId());
+			if (shoppingWeight == null) {
 				items.put(ExpenseItem.SHOPPING, CostEstimate.Range.ZERO);
+			} else if (shoppingWeight < 1) {
+				items.put(ExpenseItem.SHOPPING, items.get(ExpenseItem.SHOPPING).scaled(shoppingWeight));
 			}
 			if (!leisureDays.contains(day.getId())) {
 				items.put(ExpenseItem.OTHER, CostEstimate.Range.ZERO);
@@ -222,6 +231,14 @@ class CostCalculator {
 			byDay.put(day.getId(), meals.plus(cafes));
 		}
 		return byDay;
+	}
+
+	/** 쇼핑 장소가 통계 금액에서 차지하는 비율. 전문상가·시장·기타쇼핑시설은 설정값(0~1), 나머지는 1 */
+	private double shoppingWeight(TripScheduleRepository.ItemRef item) {
+		if (!REDUCED_SHOPPING_CLASS2_CODES.contains(item.getClass2Code())) {
+			return 1.0;
+		}
+		return Math.max(0.0, Math.min(1.0, properties.reducedShoppingWeight()));
 	}
 
 	private static boolean isShopping(TripScheduleRepository.ItemRef item) {
