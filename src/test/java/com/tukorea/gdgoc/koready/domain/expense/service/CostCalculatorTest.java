@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
  * 일정 장소로 항목별·일자별 경비를 가르는 규칙 (식비는 식사 수(적어도 두 끼), 쇼핑·기타는 해당 장소가 있는 날만).
  * 통계는 1인 1일 소비 10만원(방문자 수가 일자별 합계라 소비액 ÷ 방문자 수가 이미 1일 금액), 쇼핑 50%·레저 10%로 두어
  * 하루 쇼핑 5만원, 레저 1만원이 된다. 체류일로 다시 나누지 않는다 (API 명세 25 "데이터랩 1인 1일 업종 금액").
+ * 쇼핑 장소가 전문상가(SH05)·시장(SH06)·기타쇼핑시설(SH07)뿐인 날은 가중치 0.3을 곱해 1만 5천원이다.
  */
 class CostCalculatorTest {
 
@@ -42,7 +43,7 @@ class CostCalculatorTest {
 	void setUp() {
 		schedule = mock(TripScheduleRepository.class);
 		CostStatsRepository stats = mock(CostStatsRepository.class);
-		ExpenseProperties properties = new ExpenseProperties(12, 8_000, 15_000, 10, 5, 5_000, 12_000, 37_500, 66_250);
+		ExpenseProperties properties = new ExpenseProperties(12, 8_000, 15_000, 10, 5, 5_000, 12_000, 37_500, 66_250, 0.3);
 		calculator = new CostCalculator(schedule, stats, properties);
 
 		trip = mock(Trip.class);
@@ -127,9 +128,38 @@ class CostCalculatorTest {
 
 		CostEstimate estimate = calculator.calculate(trip);
 
-		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(50_000, 50_000));
+		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(15_000, 15_000));
 		assertThat(shopping(estimate, 1)).isEqualTo(CostEstimate.Range.ZERO);
 		assertThat(shopping(estimate, 2)).isEqualTo(CostEstimate.Range.ZERO);
+	}
+
+	@Test
+	void reducedShoppingDayCountsOnceNoMatterHowManyPlaces() {
+		givenItems(
+				item(DAY1, null, "SH", "SH06"),
+				item(DAY1, null, "SH", "SH06"),
+				item(DAY1, null, "SH", "SH06"),
+				item(DAY2, null, "SH", "SH05"),
+				item(DAY2, null, "SH", "SH07"));
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(15_000, 15_000));
+		assertThat(shopping(estimate, 1)).isEqualTo(new CostEstimate.Range(15_000, 15_000));
+	}
+
+	@Test
+	void dayWithReducedPlaceAndDepartmentStoreOrMallIsNotReduced() {
+		givenItems(
+				item(DAY1, null, "SH", "SH06"),
+				item(DAY1, null, "SH", "SH01"),
+				item(DAY2, null, "SH", "SH07"),
+				item(DAY2, null, "SH", "SH02"));
+
+		CostEstimate estimate = calculator.calculate(trip);
+
+		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(50_000, 50_000));
+		assertThat(shopping(estimate, 1)).isEqualTo(new CostEstimate.Range(50_000, 50_000));
 	}
 
 	@Test
@@ -220,7 +250,7 @@ class CostCalculatorTest {
 		verify(schedule).findFees(argThat(ids -> ids.size() == 1));
 		assertThat(estimate.feeUnknownPlaces()).isEqualTo(1);
 		assertThat(sightseeing(estimate, 0)).isEqualTo(CostEstimate.Range.ZERO);
-		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(50_000, 50_000));
+		assertThat(shopping(estimate, 0)).isEqualTo(new CostEstimate.Range(15_000, 15_000));
 	}
 
 	@Test

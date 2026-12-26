@@ -2,6 +2,8 @@ package com.tukorea.gdgoc.koready.domain.expense.service;
 
 import com.tukorea.gdgoc.koready.domain.expense.entity.ExpenseItem;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.Map;
 
@@ -26,6 +28,13 @@ record CostEstimate(List<Day> days, Map<ExpenseItem, Source> sources, List<Strin
 
 		Range times(int count) {
 			return new Range(min * count, max * count);
+		}
+
+		/** 최소·최대에 비율을 곱해 원 단위로 반올림한 범위 */
+		Range scaled(double ratio) {
+			BigDecimal r = BigDecimal.valueOf(ratio);
+			return new Range(BigDecimal.valueOf(min).multiply(r).setScale(0, RoundingMode.HALF_UP).intValue(),
+					BigDecimal.valueOf(max).multiply(r).setScale(0, RoundingMode.HALF_UP).intValue());
 		}
 
 		/** 중간값 (비중·최대 지출일 계산용) */

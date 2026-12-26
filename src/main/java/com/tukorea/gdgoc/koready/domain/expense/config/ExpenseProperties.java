@@ -14,6 +14,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param performanceFeeMaxKrw 공연 1회 관람 1인 최대 요금 (원) (임시값 — 확인된 공연 요금 12곳의 상위 75%)
  * @param cafePriceMinKrw   카페 1곳 방문당 1인 최소 지출 (원) (임시값 — 근거 보강 필요)
  * @param cafePriceMaxKrw   카페 1곳 방문당 1인 최대 지출 (원) (임시값 — 근거 보강 필요)
+ * @param reducedShoppingWeight 그날 쇼핑 장소가 전문상가(SH05)·시장(SH06)·기타쇼핑시설(SH07)뿐일 때 쇼핑 통계 금액에 곱하는 비율 (0~1, 임시값 — 근거 없음, 팀 확인 필요)
  * @param feeEstimateMinSamples 요금을 모르는 장소의 입장료를 중분류 통계로 채울 때, 그 중분류에 성인 요금이 있는 장소가 적어도 이만큼 있어야 한다 (임시값 — 팀 확인 필요)
  */
 @ConfigurationProperties(prefix = "koready.expense")
@@ -26,5 +27,6 @@ public record ExpenseProperties(
 		@DefaultValue("5000") int cafePriceMinKrw,
 		@DefaultValue("12000") int cafePriceMaxKrw,
 		@DefaultValue("37500") int performanceFeeMinKrw,
-		@DefaultValue("66250") int performanceFeeMaxKrw) {
+		@DefaultValue("66250") int performanceFeeMaxKrw,
+		@DefaultValue("0.3") double reducedShoppingWeight) {
 }
