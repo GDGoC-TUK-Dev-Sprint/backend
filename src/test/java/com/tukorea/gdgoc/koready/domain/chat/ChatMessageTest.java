@@ -107,7 +107,6 @@ class ChatMessageTest {
 		assertThat(read(result, "$.places[0].tags")).isEqualTo(List.of("고즈넉한 분위기", "한적한 분위기"));
 		assertThat(read(result, "$.places[0].reference")).isNull();
 		assertThat(read(result, "$.places[0].inTrip")).isNull();
-		assertThat(read(result, "$.places[0].addTo")).isNull();
 		assertThat(read(result, "$.suggestedQuestions.length()")).isEqualTo(3);
 		assertThat(read(result, "$.answeredAt")).isEqualTo("2026-11-01T10:00:00+09:00");
 	}
@@ -146,12 +145,11 @@ class ChatMessageTest {
 		String name = jdbc.queryForObject("SELECT name_ko FROM places WHERE id = ?", String.class, places.get(0));
 		assertThat(read(result, "$.places[0].inTrip.dayNumber")).isEqualTo(1);
 		assertThat(read(result, "$.places[0].reference.distanceM")).isEqualTo(0);
-		assertThat(read(result, "$.places[0].addTo")).isNull();
 		assertThat(read(result, "$.places[1].inTrip")).isNull();
-		assertThat(read(result, "$.places[1].addTo.dayNumber")).isEqualTo(1);
 		assertThat(read(result, "$.places[1].reference.type")).isEqualTo("NEXT_ITEM");
 		assertThat(read(result, "$.places[1].reference.label")).isEqualTo(name);
-		assertThat(sentToLlm()).contains("다음 일정: " + name, "1일차 2026-11-10(화)", "내 일정: 1일차에 있음");
+		assertThat(sentToLlm()).contains("다음 일정: " + name, "1일차 2026-11-10(화)", "내 일정: 1일차에 있음",
+				"일정에 넣는 방법: 없음");
 	}
 
 	/** "내일 첫 번째 장소 입장료"처럼 이름 없이 물어도 답할 수 있게, 검색에 안 걸린 내 일정의 장소도 보낸다 */
@@ -204,138 +202,47 @@ class ChatMessageTest {
 
 		assertThat(read(result, "$.places[0].reference.type")).isEqualTo("STAY");
 		assertThat(read(result, "$.places[0].reference.label")).isEqualTo("명동");
-		assertThat(read(result, "$.places[0].addTo")).isNull();
-		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다");
+		assertThat(sentToLlm()).contains("아직 동선을 만들지 않았다", "일정에 넣는 방법: 장소 선택 화면에서 '담기'를");
 	}
 
-	/** 추천한 장소와 같은 자리를 2일차에 들르므로 2일차가 가장 덜 돌아간다 */
+	/** 챗봇은 일정을 바꾸지 않는다. 넣어 달라고 하면 서버가 안내한다 */
 	@Test
-	void suggestsDayWithLeastDetourAndCanBeAdded() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-11-10", "2026-11-11");
-		insertDay(tripId, "2026-11-10");
-		insertItem(insertDay(tripId, 2, "2026-11-11"), 1, places.get(0), "09:30");
-		jdbc.update("UPDATE places SET location = (SELECT location FROM places WHERE id = ?) WHERE id = ?",
-				places.get(0), places.get(1));
-		answer(places.get(1));
-
-		MvcTestResult result = ask(tripId, "한옥");
-
-		assertThat(read(result, "$.places[0].addTo.dayNumber")).isEqualTo(2);
-		assertThat(mvc.post().uri("/api/trips/{tripId}/days/2/items", tripId).header("X-Dev-User-Id", userId)
-				.contentType(MediaType.APPLICATION_JSON).content("{\"placeId\": " + places.get(1) + "}").exchange())
-				.hasStatusOk();
-		assertThat(read(ask(tripId, "한옥"), "$.places[0].addTo")).isNull();
-	}
-
-	/** 1일차는 지났고(오늘 11-01), 행사는 3일차에만 연다 */
-	@Test
-	void suggestsOnlyRemainingDaysTheEventIsHeld() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-10-31", "2026-11-02");
-		insertItem(insertDay(tripId, "2026-10-31"), 1, places.get(0), "09:30");
-		insertDay(tripId, 2, "2026-11-01");
-		insertDay(tripId, 3, "2026-11-02");
-		jdbc.update("UPDATE places SET location = (SELECT location FROM places WHERE id = ?) WHERE id IN (?, ?)",
-				places.get(0), places.get(1), places.get(2));
-		jdbc.update("UPDATE places SET event_start_date = '2026-11-02', event_end_date = '2026-11-05' WHERE id = ?", places.get(2));
-		answer(places.get(1), places.get(2));
-
-		MvcTestResult result = ask(tripId, "한옥");
-
-		assertThat(read(result, "$.places[*].addTo.dayNumber")).isEqualTo(List.of(2, 3));
-	}
-
-	/** 1일차(화)가 가장 가깝지만 쉬는 날이라 여는 2일차(수)를 준다 */
-	@Test
-	void suggestsDayThePlaceIsOpen() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-11-10", "2026-11-11");
-		insertItem(insertDay(tripId, "2026-11-10"), 1, places.get(0), "09:30");
-		insertDay(tripId, 2, "2026-11-11");
-		jdbc.update("UPDATE places SET location = (SELECT location FROM places WHERE id = ?), hours_type = 'STRUCTURED' "
-				+ "WHERE id = ?", places.get(0), places.get(1));
-		jdbc.update("DELETE FROM place_opening_hours WHERE place_id = ?", places.get(1));
-		jdbc.update("INSERT INTO place_opening_hours (place_id, day_of_week, open_time, close_time) "
-				+ "VALUES (?, 3, '09:00', '18:00')", places.get(1));
-		answer(places.get(1));
-
-		assertThat(read(ask(tripId, "한옥"), "$.places[0].addTo.dayNumber")).isEqualTo(2);
-	}
-
-	/** 지금은 10:00인데 오늘 10:30에 닫는다 */
-	@Test
-	void doesNotSuggestTodayWhenTimeIsShort() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-11-01", "2026-11-01");
-		insertDay(tripId, "2026-11-01");
-		jdbc.update("UPDATE places SET hours_type = 'STRUCTURED', stay_minutes = 60 WHERE id = ?", places.get(0));
-		jdbc.update("DELETE FROM place_opening_hours WHERE place_id = ?", places.get(0));
-		jdbc.update("INSERT INTO place_opening_hours (place_id, day_of_week, open_time, close_time) "
-				+ "VALUES (?, 7, '08:00', '10:30')", places.get(0));
-		answer(places.get(0));
-
-		assertThat(read(ask(tripId, "한옥"), "$.places[0].addTo")).isNull();
-	}
-
-	@Test
-	void doesNotSuggestFullDay() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-11-10", "2026-11-11");
-		long fullDay = insertDay(tripId, "2026-11-10");
-		insertDay(tripId, 2, "2026-11-11");
-		List<Long> others = jdbc.queryForList("SELECT id FROM places WHERE active AND class1_code = 'NA' ORDER BY id LIMIT 6",
-				Long.class);
-		for (int i = 0; i < others.size(); i++) {
-			insertItem(fullDay, i + 1, others.get(i), "1" + i + ":00");
-		}
-		jdbc.update("UPDATE places SET location = (SELECT location FROM places WHERE id = ?), hours_type = 'UNKNOWN' "
-				+ "WHERE id = ?", others.get(0), places.get(0));
-		answer(places.get(0));
-
-		assertThat(read(ask(tripId, "한옥"), "$.places[0].addTo.dayNumber")).isEqualTo(2);
-	}
-
-	/** 일정에 넣어 달라고 하면 카드와 맞는 안내를 서버가 쓴다 */
-	@Test
-	void guidesHowToAddToTrip() {
+	void doesNotAddToCreatedItinerary() {
 		long tripId = createTrip(userId);
 		insertItem(insertDay(tripId, "2026-11-10"), 1, places.get(0), "09:30");
-		jdbc.update("UPDATE places SET name_ko = '장소' || id WHERE id IN (?, ?, ?)", places.get(0), places.get(1), places.get(2));
-		jdbc.update("UPDATE places SET hours_type = 'STRUCTURED' WHERE id = ?", places.get(2));
-		jdbc.update("DELETE FROM place_opening_hours WHERE place_id = ?", places.get(2));
-		answer(true, places.get(0), places.get(1), places.get(2));
+		jdbc.update("UPDATE places SET name_ko = '장소' || id WHERE id IN (?, ?)", places.get(0), places.get(1));
+		answer(true, places.get(0), places.get(1));
 
-		MvcTestResult result = ask(tripId, "이 세 곳 일정에 넣어줘");
-
-		assertThat(read(result, "$.reply")).isEqualTo("장소%d: 이미 1일차 일정에 있어요. 장소%d: 카드의 '1일차 일정에 바로 추가' 버튼을 눌러 주세요. 장소%d: 남은 일정에 넣을 수 있는 날이 없어요."
-				.formatted(places.get(0), places.get(1), places.get(2)));
+		assertThat(read(ask(tripId, "두 곳 일정에 넣어줘"), "$.reply"))
+				.isEqualTo("장소%d: 이미 1일차 일정에 있어요. 이미 만든 일정에는 챗봇이 장소를 넣을 수 없어요.".formatted(places.get(0)));
 	}
 
 	@Test
-	void guidesToCreateTripOrRouteBeforeAdding() {
+	void saysOnlyAlreadyInItinerary() {
+		long tripId = createTrip(userId);
+		insertItem(insertDay(tripId, "2026-11-10"), 1, places.get(0), "09:30");
+		jdbc.update("UPDATE places SET name_ko = '장소' || id WHERE id = ?", places.get(0));
 		answer(true, places.get(0));
 
-		assertThat(read(ask(null, "일정에 넣어줘"), "$.reply")).isEqualTo("장소를 일정에 넣으려면 여행을 먼저 만들어 주세요.");
-		assertThat(read(ask(createTrip(userId), "일정에 넣어줘"), "$.reply")).isEqualTo("장소를 일정에 넣으려면 동선을 먼저 만들어 주세요.");
+		assertThat(read(ask(tripId, "일정에 넣어줘"), "$.reply"))
+				.isEqualTo("장소%d: 이미 1일차 일정에 있어요.".formatted(places.get(0)));
 	}
 
-	/** 어느 장소인지 몰라 되묻는 답은 그대로 준다 */
+	@Test
+	void guidesHowToPickBeforeRouteIsCreated() {
+		answer(true, places.get(0));
+
+		assertThat(read(ask(null, "일정에 넣어줘"), "$.reply")).isEqualTo("장소를 담으려면 여행을 먼저 만들어 주세요.");
+		assertThat(read(ask(createTrip(userId), "일정에 넣어줘"), "$.reply"))
+				.isEqualTo("장소 선택 화면에서 '담기'를 누르고 동선을 만들면 일정에 들어가요.");
+	}
+
+	/** 어느 장소인지 몰라 고른 장소가 없으면 LLM의 답을 그대로 준다 */
 	@Test
 	void keepsReplyWhenPlaceToAddIsUnknown() {
 		answer(true);
 
 		assertThat(read(ask(null, "그거 넣어줘"), "$.reply")).isEqualTo("답변이에요.");
-	}
-
-	@Test
-	void doesNotSuggestDayOfEndedTrip() {
-		long tripId = createTrip(userId);
-		moveTrip(tripId, "2026-10-31", "2026-10-31");
-		insertDay(tripId, "2026-10-31");
-		answer(places.get(0));
-
-		assertThat(read(ask(tripId, "한옥"), "$.places[0].addTo")).isNull();
 	}
 
 	/** "거기"처럼 앞 대화의 장소를 가리켜도, 검색에 안 걸린 그 장소의 정보를 보낸다 */
