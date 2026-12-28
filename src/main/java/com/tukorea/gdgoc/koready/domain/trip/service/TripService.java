@@ -383,7 +383,8 @@ public class TripService {
 		return Arrays.stream(type.getEnumConstants()).filter(constant -> constant.name().equals(code)).findFirst();
 	}
 	/**
-	 * [expense] 추가: 여행 확정 (API 명세 26). 새로 확정했으면 true, 이미 확정한 여행이면 아무것도 바꾸지 않고 false (그대로 200).
+	 * [expense] 추가: 여행 확정 (API 명세 26). 이미 확정한 여행은 바꾸지 않는다 (그대로 200).
+	 * 예상 경비를 저장할 여행이면 true (끝난 여행만 false).
 	 * 동선을 만들기 전이면 409 ROUTE_NOT_CREATED, 끝나지 않은 다른 확정 여행이 있으면 409 ACTIVE_TRIP_EXISTS (activeTripId).
 	 */
 	@Transactional
@@ -391,7 +392,7 @@ public class TripService {
 		lockUser(userId);
 		Trip trip = findMyTrip(userId, tripId);
 		if (!trip.isEditable()) {
-			return false;
+			return !trip.isCompletedOn(LocalDate.now(clock));
 		}
 		if (!trips.hasDays(trip.getId())) {
 			throw new ApiException(ErrorCode.ROUTE_NOT_CREATED);
