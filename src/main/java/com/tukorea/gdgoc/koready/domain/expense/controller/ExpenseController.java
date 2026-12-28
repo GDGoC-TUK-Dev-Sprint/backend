@@ -35,7 +35,7 @@ class ExpenseController {
 		return expenseService.getEstimate(userId, tripId, language, currency);
 	}
 
-	/** 04-08 이 예산으로 여행 확정하기 → 01 메인. 확정한 여행은 편집할 수 없다 */
+	/** 04-08 이 예산으로 여행 확정하기 → 01 메인. 이미 확정한 여행이면 예상 경비를 덮어쓴다 */
 	@PostMapping("/api/trips/{tripId}/confirm")
 	TripResponse confirm(@LoginUserId Long userId, @PathVariable Long tripId, Language language,
 			DisplayCurrency currency) {

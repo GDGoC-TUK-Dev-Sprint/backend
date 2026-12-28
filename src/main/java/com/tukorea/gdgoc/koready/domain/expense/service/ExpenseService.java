@@ -50,15 +50,17 @@ public class ExpenseService {
 	}
 
 	/**
-	 * 이 예산으로 여행 확정하기 (API 명세 26). 여행을 확정하고(확정한 여행은 편집할 수 없다) 항목별 1인 예상 경비 범위(원화)를 저장한다.
-	 * 이미 확정한 여행이면 그대로 200이고 예상 경비도 다시 저장하지 않는다. 계산에 실패하면 확정도 취소된다.
+	 * 이 예산으로 여행 확정하기 (API 명세 26). 여행을 확정하고 항목별 1인 예상 경비 범위(원화)를 저장한다.
+	 * 이미 확정한 여행이면 지금 동선으로 다시 계산해 덮어쓴다. 끝난 여행은 지출 리포트의 비교 기준이라 그대로 두고 200만 준다.
+	 * 계산에 실패하면 확정도 취소된다.
 	 */
 	@Transactional
 	public TripResponse confirm(Long userId, Long tripId, Language language, DisplayCurrency currency) {
-		boolean confirmedNow = tripService.confirm(userId, tripId);
+		boolean saveEstimate = tripService.confirm(userId, tripId);
 		Trip trip = tripService.findMyTrip(userId, tripId);
-		if (confirmedNow) {
+		if (saveEstimate) {
 			CostEstimate estimate = calculator.calculate(trip);
+			costEstimates.deleteByTripId(trip.getId());
 			for (ExpenseItem item : ExpenseItem.values()) {
 				CostEstimate.Range range = estimate.item(item);
 				costEstimates.save(TripCostEstimate.of(trip, item, range.min(), range.max()));
