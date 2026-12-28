@@ -49,7 +49,7 @@ class CandidateTest {
 		MvcTestResult result = candidates(tripId);
 
 		assertThat(result).hasStatusOk().bodyJson().isLenientlyEqualTo("""
-				{"guide": {"days": 3, "recommendedMin": 9, "recommendedMax": 15, "maxPerDay": 6},
+				{"guide": {"days": 3, "recommendedMin": 18, "recommendedMax": 27, "maxPerDay": 9},
 				 "page": 0, "size": 5, "totalCount": 2077, "hasNext": true}
 				""");
 		assertThat(result).bodyJson().extractingPath("$.items[*].place.nameKo")

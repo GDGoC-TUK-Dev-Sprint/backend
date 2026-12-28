@@ -24,6 +24,8 @@ import org.springframework.validation.annotation.Validated;
  * @param dinnerLatestStart 동선 만들기에서 저녁을 시작할 수 있는 가장 늦은 시각
  * @param mealMinutes 음식점을 정하기 전 식사 자리에 잡아 두는 시간
  * @param mealMaxDistanceM 식사 자리 음식점을 찾는, 앞뒤 장소에서의 직선거리(m)
+ * @param budgetSignalKrw 희망 예산이 남는 날을 채울 때 인기도 신호 1개와 같게 치는 예상 지출(원). 작을수록 돈을 쓰는 장소를 먼저 넣는다
+ *     (임시값 — 근거 없음, 팀 확인 필요)
  */
 @Validated
 @ConfigurationProperties("koready.route")
@@ -40,7 +42,8 @@ public record RouteProperties(
 		@NotNull LocalTime dinnerStart,
 		@NotNull LocalTime dinnerLatestStart,
 		@Min(1) int mealMinutes,
-		@Min(1) int mealMaxDistanceM) {
+		@Min(1) int mealMaxDistanceM,
+		@Min(1) int budgetSignalKrw) {
 
 	public LocalTime mealStart(MealType meal) {
 		return meal == MealType.LUNCH ? lunchStart : dinnerStart;

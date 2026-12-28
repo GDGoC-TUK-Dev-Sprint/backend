@@ -36,7 +36,9 @@ import org.springframework.stereotype.Component;
  * <li>방문 순서: 날마다 점심·저녁 자리를 두고 지킬 수 있는 순서 중 이동·대기가 가장 적은 것 ({@link DayTimeline#bestOrder}).
  * 담은 장소를 다 넣을 수 없으면 다른 날로 옮기고, 둘 날이 없으면 넣지 않는다 ({@code NOT_ENOUGH_TIME})</li>
  * <li>담은 음식점은 식사 자리에 먼저 넣는다</li>
- * <li>식사 전에 남는 시간은 추천 장소로, 비어 있는 식사 자리는 가까운 음식점으로 채운다 ({@link DayFiller})</li>
+ * <li>식사 전에 남는 시간은 추천 장소로(희망 예산이 있으면 예산에 맞춰), 비어 있는 식사 자리는 가까운 음식점으로 채운다
+ * ({@link DayFiller})</li>
+ * <li>희망 예산이 남는 날은 저녁 식사 뒤에 추천 장소를 한 곳 더 넣는다</li>
  * </ol>
  * 시각은 숙소 출발(하루 시작) + 이동 + 체류를 이어 붙인 것이고, 저장할 때 {@link DayRecalculator}가 같은 규칙으로 다시 계산한다.
  */
@@ -65,8 +67,21 @@ class RoutePlanner {
 	 *
 	 * @param stayMinutes 체류시간 (장소의 체류시간)
 	 * @param signalCount 인기도 신호 개수 (채울 장소를 고를 때 쓴다)
+	 * @param spend 들르면 드는 1인 예상 지출 (희망 예산이 있을 때만 쓴다)
+	 * @param category 카테고리 (대분류 코드)
 	 */
-	record Stop(long placeId, LatLng location, int stayMinutes, OpeningHours hours, Kind kind, int signalCount) {
+	record Stop(long placeId, LatLng location, int stayMinutes, OpeningHours hours, Kind kind, int signalCount,
+			PlaceSpending.Spend spend, String category) {
+	}
+
+	/**
+	 * 희망 예산 (1인, 원).
+	 *
+	 * @param perDayKrw 하루에 쓸 수 있는 돈
+	 * @param dailyBaseKrw 장소와 상관없이 하루에 드는 돈
+	 * @param chosenCategories 여행에서 고른 카테고리 (대분류 코드). 동선에 하나도 없는 것부터 채운다
+	 */
+	record Budget(int perDayKrw, int dailyBaseKrw, Set<String> chosenCategories) {
 	}
 
 	/**
@@ -89,9 +104,10 @@ class RoutePlanner {
 	/**
 	 * @param selected 담은 장소. ID는 서로 달라야 한다
 	 * @param recommended 남는 시간에 채울 추천 장소 (추천순, 담은 장소·음식점 제외)
+	 * @param budget 희망 예산. 정하지 않았으면 null
 	 * @param restaurantsNear 주어진 위치들 근처의 음식점
 	 */
-	Plan plan(LatLng stay, List<LocalDate> dates, List<Stop> selected, List<Stop> recommended,
+	Plan plan(LatLng stay, List<LocalDate> dates, List<Stop> selected, List<Stop> recommended, Budget budget,
 			Function<List<LatLng>, List<Stop>> restaurantsNear) {
 		Map<Long, UnscheduledReason> unscheduled = new HashMap<>();
 		List<Stop> sights = new ArrayList<>();
@@ -110,8 +126,9 @@ class RoutePlanner {
 			days.add(timeline.bestOrder(stay, dates.get(d), slots(assigned.get(d), meals.get(d))));
 		}
 		restaurants.forEach(restaurant -> seatSelected(stay, dates, days, restaurant, unscheduled));
-		filler.fillSpareTime(stay, dates, days, recommended);
+		filler.fillSpareTime(stay, dates, days, recommended, budget);
 		filler.seatMeals(stay, dates, days, restaurantsNear);
+		filler.fillEvenings(stay, dates, days, recommended, budget);
 
 		List<List<Visit>> visits = new ArrayList<>();
 		for (int d = 0; d < dates.size(); d++) {

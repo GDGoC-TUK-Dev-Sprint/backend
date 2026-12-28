@@ -1,6 +1,7 @@
 package com.tukorea.gdgoc.koready.domain.trip.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.tukorea.gdgoc.koready.domain.candidate.config.CandidateProperties;
 import com.tukorea.gdgoc.koready.domain.place.entity.HoursType;
@@ -9,6 +10,7 @@ import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
 import com.tukorea.gdgoc.koready.domain.trip.dto.UnscheduledReason;
 import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
@@ -33,7 +35,7 @@ class RoutePlannerTest {
 	private static final List<LocalDate> ONE_DAY = THREE_DAYS.subList(0, 1);
 
 	private final RouteProperties properties = new RouteProperties(LocalTime.of(9, 0), LocalTime.of(21, 0), 1000, 1.3,
-			67, 333, 10, LocalTime.of(11, 30), LocalTime.of(13, 30), LocalTime.of(17, 30), LocalTime.of(19, 30), 60, 1000);
+			67, 333, 10, LocalTime.of(11, 30), LocalTime.of(13, 30), LocalTime.of(17, 30), LocalTime.of(19, 30), 60, 1000, 10_000);
 	private final CandidateProperties candidateProperties = new CandidateProperties(3000, 1000, 3, 5, 6);
 	private final DayTimeline timeline = new DayTimeline(new EstimatedLegRouter(properties), properties);
 	private final RoutePlanner planner = new RoutePlanner(timeline,
@@ -129,7 +131,7 @@ class RoutePlannerTest {
 	@Test
 	void popularPlaceIsFilledBeforeCloserPlace() {
 		RoutePlanner.Stop popular = new RoutePlanner.Stop(nextId++, at(0.01, 0.0), 180, OpeningHours.UNRESTRICTED,
-				RoutePlanner.Kind.SIGHT, 3);
+				RoutePlanner.Kind.SIGHT, 3, PlaceSpending.Spend.NONE, "VE");
 		RoutePlanner.Stop near = stop(0.001, 0.0, 180, OpeningHours.UNRESTRICTED);
 
 		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(stop(0.002, 0.0, 180, OpeningHours.UNRESTRICTED)),
@@ -141,7 +143,7 @@ class RoutePlannerTest {
 	@Test
 	void onlyOneCafeADayIsFilled() {
 		List<RoutePlanner.Stop> cafes = IntStream.range(0, 5).mapToObj(i -> new RoutePlanner.Stop(nextId++,
-				at(0.001 * i, 0.0), 30, OpeningHours.UNRESTRICTED, RoutePlanner.Kind.CAFE, 0)).toList();
+				at(0.001 * i, 0.0), 30, OpeningHours.UNRESTRICTED, RoutePlanner.Kind.CAFE, 0, PlaceSpending.Spend.NONE, "VE")).toList();
 
 		assertThat(sights(plan(ONE_DAY, List.of(), cafes, List.of()), 0)).hasSize(1);
 	}
@@ -173,7 +175,7 @@ class RoutePlannerTest {
 		List<OpeningHours.Row> rows = IntStream.rangeClosed(1, 7).mapToObj(day -> new OpeningHours.Row(day, null, null,
 				LocalTime.of(9, 0), LocalTime.of(22, 0), null, LocalTime.of(11, 0), LocalTime.of(20, 0))).toList();
 		RoutePlanner.Stop onBreak = new RoutePlanner.Stop(nextId++, at(0.001, 0.0), 60,
-				new OpeningHours(HoursType.STRUCTURED, rows, null, null), RoutePlanner.Kind.RESTAURANT, 5);
+				new OpeningHours(HoursType.STRUCTURED, rows, null, null), RoutePlanner.Kind.RESTAURANT, 5, PlaceSpending.Spend.NONE, "VE");
 		RoutePlanner.Stop far = restaurant(0.02, 0.0);
 
 		RoutePlanner.Plan plan = plan(ONE_DAY, List.of(stop(0.002, 0.0)), List.of(), List.of(onBreak, far));
@@ -326,9 +328,115 @@ class RoutePlannerTest {
 		return plan(dates, selected, List.of(), List.of());
 	}
 
+	/** 하루 장소가 많아도 순서 찾기가 끝나야 한다 (완전 탐색이면 12곳에서 몇 분이 넘는다) */
+	@Test
+	void orderOfManyPlacesIsFoundInTime() {
+		List<DayTimeline.Slot> slots = new ArrayList<>(IntStream.range(0, 12)
+				.mapToObj(i -> DayTimeline.Slot.of(stop(0.004 * ((i * 5) % 12 - 6), 0.003 * ((i * 7) % 12 - 6), 30,
+						OpeningHours.UNRESTRICTED)))
+				.toList());
+		slots.add(DayTimeline.Slot.reserved(MealType.LUNCH));
+		slots.add(DayTimeline.Slot.reserved(MealType.DINNER));
+
+		List<DayTimeline.Slot> order = assertTimeoutPreemptively(Duration.ofSeconds(5),
+				() -> timeline.bestOrder(STAY, ONE_DAY.getFirst(), slots));
+
+		assertThat(order).containsExactlyInAnyOrderElementsOf(slots);
+		assertThat(timeline.schedule(STAY, ONE_DAY.getFirst(), order)).isNotNull();
+	}
+
+	@Test
+	void budgetWithRoomFillsSpendingPlaceBeforeCloserPlace() {
+		RoutePlanner.Stop free = stop(0.001, 0.0, 180, OpeningHours.UNRESTRICTED);
+		RoutePlanner.Stop mall = spending(0.01, 40_000, 0);
+		RoutePlanner.Stop picked = stop(0.002, 0.0, 180, OpeningHours.UNRESTRICTED);
+
+		assertThat(ids(budgetPlan(null, picked, free, mall), 0)).contains(free.placeId()).doesNotContain(mall.placeId());
+		assertThat(ids(budgetPlan(250_000, picked, free, mall), 0)).contains(mall.placeId()).doesNotContain(free.placeId());
+	}
+
+	@Test
+	void placeOverDailyBudgetIsNotFilledButPickedPlaceStays() {
+		RoutePlanner.Stop free = stop(0.001, 0.0, 180, OpeningHours.UNRESTRICTED);
+		RoutePlanner.Stop mall = spending(0.0011, 40_000, 0);
+		RoutePlanner.Stop picked = stop(0.002, 0.0, 180, OpeningHours.UNRESTRICTED);
+		RoutePlanner.Stop pickedShow = spending(0.002, 0, 60_000);
+
+		// 하루 5만원 - 두 끼 2만 3천원 = 2만 7천원이 남아 4만원짜리는 넣지 않는다
+		assertThat(ids(budgetPlan(50_000, picked, free, mall), 0)).contains(free.placeId()).doesNotContain(mall.placeId());
+		assertThat(ids(budgetPlan(50_000, pickedShow, free), 0)).contains(pickedShow.placeId(), free.placeId());
+	}
+
+	@Test
+	void budgetFillsMissingChosenCategoryFirstUnlessItIsOverBudget() {
+		RoutePlanner.Stop picked = inCategory("HS", 0.002, 0, 0);
+		RoutePlanner.Stop popularHistory = inCategory("HS", 0.001, 3, 0);
+		RoutePlanner.Stop nature = inCategory("NA", 0.01, 0, 0);
+		RoutePlanner.Stop costlyNature = inCategory("NA", 0.01, 0, 300_000);
+
+		assertThat(ids(budgetPlan(null, picked, popularHistory, nature), 0))
+				.contains(popularHistory.placeId()).doesNotContain(nature.placeId());
+		assertThat(ids(budgetPlan(250_000, picked, popularHistory, nature), 0))
+				.contains(nature.placeId()).doesNotContain(popularHistory.placeId());
+		assertThat(ids(budgetPlan(250_000, picked, popularHistory, costlyNature), 0))
+				.contains(popularHistory.placeId()).doesNotContain(costlyNature.placeId());
+	}
+
+	@Test
+	void eveningAfterDinnerGetsOneOpenPlaceWithinBudget() {
+		// 하루 권장 최대(5곳)를 낮에 채워 저녁 뒤에 남는 장소만 본다
+		List<RoutePlanner.Stop> daytime = IntStream.range(0, 5).mapToObj(i -> stop(0.001 * i, 0.0)).toList();
+		RoutePlanner.Stop open = evening("HS", HoursType.ALWAYS_OPEN, 20_000);
+		RoutePlanner.Stop unknownHours = evening("HS", HoursType.UNKNOWN, 0);
+		RoutePlanner.Stop nature = evening("NA", HoursType.ALWAYS_OPEN, 0);
+		List<RoutePlanner.Stop> all = List.of(unknownHours, nature, open);
+
+		assertThat(eveningPlan(250_000, daytime, all)).containsExactly(open.placeId());
+		assertThat(eveningPlan(250_000, daytime, List.of(unknownHours, nature))).isEmpty();
+		assertThat(eveningPlan(30_000, daytime, all)).isEmpty(); // 2만 3천원 + 2만원 > 3만원
+		assertThat(eveningPlan(null, daytime, all)).isEmpty();
+	}
+
+	/** 저녁 식사 뒤에 들르는 장소 */
+	private List<Long> eveningPlan(Integer perDayKrw, List<RoutePlanner.Stop> picked, List<RoutePlanner.Stop> recommended) {
+		List<RoutePlanner.Visit> day = planner.plan(STAY, ONE_DAY, picked, recommended,
+				perDayKrw == null ? null : new RoutePlanner.Budget(perDayKrw, 23_000, Set.of("HS", "NA")),
+				points -> List.of(restaurant(0.001, 0.0), restaurant(0.002, 0.0))).days().getFirst();
+		int dinner = IntStream.range(0, day.size()).filter(i -> day.get(i).meal() == MealType.DINNER).findFirst()
+				.orElseThrow();
+		return day.subList(dinner + 1, day.size()).stream().map(visit -> visit.stop().placeId()).toList();
+	}
+
+	private RoutePlanner.Stop evening(String category, HoursType hours, int ownKrw) {
+		return new RoutePlanner.Stop(nextId++, at(0.001, 0.0), 60, new OpeningHours(hours, List.of(), null, null),
+				RoutePlanner.Kind.SIGHT, 0, new PlaceSpending.Spend(0, 0, ownKrw), category);
+	}
+
+	private RoutePlanner.Stop inCategory(String category, double dLat, int signalCount, int ownKrw) {
+		return new RoutePlanner.Stop(nextId++, at(dLat, 0.0), 180, OpeningHours.UNRESTRICTED, RoutePlanner.Kind.SIGHT,
+				signalCount, new PlaceSpending.Spend(0, 0, ownKrw), category);
+	}
+
+	@Test
+	void shoppingIsSpentOnceADay() {
+		assertThat(PlaceSpending.Spend.ofDay(List.of(new PlaceSpending.Spend(10_000, 0, 0),
+				new PlaceSpending.Spend(36_000, 0, 0), new PlaceSpending.Spend(0, 18_000, 3_000),
+				new PlaceSpending.Spend(0, 0, 5_000)))).isEqualTo(36_000 + 18_000 + 8_000);
+	}
+
+	private RoutePlanner.Plan budgetPlan(Integer perDayKrw, RoutePlanner.Stop picked, RoutePlanner.Stop... recommended) {
+		return planner.plan(STAY, ONE_DAY, List.of(picked), List.of(recommended),
+				perDayKrw == null ? null : new RoutePlanner.Budget(perDayKrw, 23_000, Set.of("HS", "NA")), points -> List.of());
+	}
+
+	private RoutePlanner.Stop spending(double dLat, int shoppingKrw, int ownKrw) {
+		return new RoutePlanner.Stop(nextId++, at(dLat, 0.0), 180, OpeningHours.UNRESTRICTED, RoutePlanner.Kind.SIGHT, 0,
+				new PlaceSpending.Spend(shoppingKrw, 0, ownKrw), "SH");
+	}
+
 	private RoutePlanner.Plan plan(List<LocalDate> dates, List<RoutePlanner.Stop> selected,
 			List<RoutePlanner.Stop> recommended, List<RoutePlanner.Stop> restaurants) {
-		return planner.plan(STAY, dates, selected, recommended, points -> restaurants);
+		return planner.plan(STAY, dates, selected, recommended, null, points -> restaurants);
 	}
 
 	// --- 만들기
@@ -342,12 +450,12 @@ class RoutePlannerTest {
 	}
 
 	private RoutePlanner.Stop stop(double dLat, double dLng, int stayMinutes, OpeningHours hours) {
-		return new RoutePlanner.Stop(nextId++, at(dLat, dLng), stayMinutes, hours, RoutePlanner.Kind.SIGHT, 0);
+		return new RoutePlanner.Stop(nextId++, at(dLat, dLng), stayMinutes, hours, RoutePlanner.Kind.SIGHT, 0, PlaceSpending.Spend.NONE, "VE");
 	}
 
 	private RoutePlanner.Stop restaurant(double dLat, double dLng) {
 		return new RoutePlanner.Stop(nextId++, at(dLat, dLng), 60, OpeningHours.UNRESTRICTED,
-				RoutePlanner.Kind.RESTAURANT, 0);
+				RoutePlanner.Kind.RESTAURANT, 0, PlaceSpending.Spend.NONE, "VE");
 	}
 
 	private static LatLng at(double dLat, double dLng) {

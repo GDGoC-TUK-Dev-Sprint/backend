@@ -10,6 +10,7 @@ import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
 import com.tukorea.gdgoc.koready.domain.trip.dto.RouteResponse;
 import com.tukorea.gdgoc.koready.domain.trip.dto.UnscheduledReason;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
+import com.tukorea.gdgoc.koready.domain.trip.entity.TripCategory;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripItemOrigin;
 import com.tukorea.gdgoc.koready.domain.trip.repository.TripDayRepository;
@@ -30,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +39,8 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 동선 만들기. 담은 장소를 검사하고 일자 배정·방문 순서를 계산해({@link RoutePlanner}) 일자·일정 항목·이동 구간을 저장한다.
  * 날마다 점심·저녁 음식점을 넣고({@code MEAL}, 담은 음식점 먼저), 식사 전에 남는 시간은 추천 장소로 채운다 ({@code AUTO_FILL}).
+ * 희망 예산이 있으면 남는 시간은 하루 예산(1인 예산 ÷ 일수) 안에서 아직 없는 고른 카테고리, 돈을 쓰는 장소 순으로 먼저 넣는다
+ * ({@link PlaceSpending}). 저녁 식사 뒤에도 한 곳을 더 넣는다.
  * 동선이 이미 있으면 지우고 새로 만든다 (일자별 일정에서 바꾼 순서도 초기화된다. 같은 장소 쌍의 ODsay 구간은 다시 부르지 않는다).
  */
 @Service
@@ -54,6 +58,7 @@ public class RouteService {
 	private final PlaceRepository places;
 	private final PlaceOpeningHourRepository openingHours;
 	private final RecommendedPlaces recommendedPlaces;
+	private final PlaceSpending placeSpending;
 	private final RoutePlanner planner;
 	private final DayRecalculator recalculator;
 	private final CandidateProperties candidateProperties;
@@ -81,13 +86,24 @@ public class RouteService {
 		List<Long> recommendedIds = recommendedPlaces.topPlaceIds(trip, placeIds.size() + poolSize).stream()
 				.filter(id -> !chosen.contains(id))
 				.toList();
-		List<RoutePlanner.Stop> selected = stops(inOrder(placeIds), placesById, hoursByPlace);
-		List<RoutePlanner.Stop> recommended = stops(inOrder(recommendedIds), placesById, hoursByPlace).stream()
+		List<Place> selectedPlaces = inOrder(placeIds);
+		List<Place> fillPlaces = inOrder(recommendedIds);
+		RoutePlanner.Budget budget = null;
+		Map<Long, PlaceSpending.Spend> spends = Map.of();
+		if (trip.getBudgetPerPersonKrw() != null) {
+			PlaceSpending.Estimate spending = placeSpending.estimate(trip,
+					Stream.concat(selectedPlaces.stream(), fillPlaces.stream()).toList());
+			budget = new RoutePlanner.Budget(trip.getBudgetPerPersonKrw() / trip.getDays(), spending.dailyBaseKrw(),
+					trip.getCategories().stream().map(TripCategory::getClass1Code).collect(Collectors.toSet()));
+			spends = spending.byPlace();
+		}
+		List<RoutePlanner.Stop> selected = stops(selectedPlaces, placesById, hoursByPlace, spends);
+		List<RoutePlanner.Stop> recommended = stops(fillPlaces, placesById, hoursByPlace, spends).stream()
 				.filter(stop -> stop.kind() != RoutePlanner.Kind.RESTAURANT)
 				.toList();
-		RoutePlanner.Plan plan = planner.plan(stay, dates, selected, recommended,
+		RoutePlanner.Plan plan = planner.plan(stay, dates, selected, recommended, budget,
 				points -> stops(places.findRestaurantsNear(multiPoint(points), properties.mealMaxDistanceM()), placesById,
-						hoursByPlace));
+						hoursByPlace, Map.of()));
 
 		// 다시 만들면 지울 동선의 ODsay 구간 중 같은 장소 쌍은 다시 부르지 않는다 (숙소를 바꾸면 동선이 지워져 숙소는 같다)
 		Map<DayRecalculator.Segment, LegRoute> routed = DayRecalculator.routedLegs(trips.findRoutedLegs(trip.getId()));
@@ -149,12 +165,13 @@ public class RouteService {
 
 	/** 장소를 동선 계산에 넣을 모양으로 바꾼다. 장소와 운영시간은 일정을 저장할 때 쓰게 모아 둔다 */
 	private List<RoutePlanner.Stop> stops(Collection<Place> found, Map<Long, Place> placesById,
-			Map<Long, OpeningHours> hoursByPlace) {
+			Map<Long, OpeningHours> hoursByPlace, Map<Long, PlaceSpending.Spend> spends) {
 		found.forEach(place -> placesById.put(place.getId(), place));
 		hoursByPlace.putAll(OpeningHours.byPlace(found, openingHours));
 		return found.stream()
 				.map(place -> new RoutePlanner.Stop(place.getId(), LatLng.from(place.getLocation()), place.getStayMinutes(),
-						hoursByPlace.get(place.getId()), kind(place), place.getSignalCount()))
+						hoursByPlace.get(place.getId()), kind(place), place.getSignalCount(),
+						spends.getOrDefault(place.getId(), PlaceSpending.Spend.NONE), place.getClass1Code()))
 				.toList();
 	}
 

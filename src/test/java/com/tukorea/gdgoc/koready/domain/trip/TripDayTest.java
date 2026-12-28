@@ -397,12 +397,12 @@ class TripDayTest {
 			assertThat(add(tripId, 2, place)).hasStatusOk();
 		}
 
-		/** 하루 최대는 6곳이고 식사 자리는 세지 않는다 */
+		/** 하루 최대는 9곳이고 식사 자리는 세지 않는다 */
 		@Test
 		void fullDayIsRejected() {
 			jdbc.update("UPDATE trip_items SET origin = 'MEAL', meal_type = 'LUNCH' WHERE id = ?", itemB);
 			flush();
-			for (int i = 1; i <= 4; i++) {
+			for (int i = 1; i <= 7; i++) {
 				assertThat(add(tripId, 1, placeNorth(0.01 + i * 0.001))).hasStatusOk();
 				flush();
 			}

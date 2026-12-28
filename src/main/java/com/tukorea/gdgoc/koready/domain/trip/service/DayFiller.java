@@ -1,9 +1,13 @@
 package com.tukorea.gdgoc.koready.domain.trip.service;
 
 import com.tukorea.gdgoc.koready.domain.candidate.config.CandidateProperties;
+import com.tukorea.gdgoc.koready.domain.meta.entity.Category;
+import com.tukorea.gdgoc.koready.domain.place.entity.HoursType;
 import com.tukorea.gdgoc.koready.domain.trip.config.RouteProperties;
+import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.domain.trip.service.DayTimeline.Slot;
 import com.tukorea.gdgoc.koready.domain.trip.service.DayTimeline.Timed;
+import com.tukorea.gdgoc.koready.domain.trip.service.RoutePlanner.Budget;
 import com.tukorea.gdgoc.koready.domain.trip.service.RoutePlanner.Kind;
 import com.tukorea.gdgoc.koready.domain.trip.service.RoutePlanner.Stop;
 import com.tukorea.gdgoc.koready.global.dto.LatLng;
@@ -34,17 +38,26 @@ class DayFiller {
 
 	/**
 	 * 식사 전에 기다리는 시간을 추천 장소로 채운다. 날마다 한 곳씩 돌아가며 넣어 앞 날짜가 좋은 장소를 다 가져가지 않게 한다.
-	 * 하루 장소가 권장 최대가 되거나, 더 넣으면 식사가 기다리던 시간보다 더 늦어지면 멈춘다. 저녁 식사 뒤는 채우지 않는다.
+	 * 하루 장소가 권장 최대가 되거나, 더 넣으면 식사가 기다리던 시간보다 더 늦어지면 멈춘다. 저녁 식사 뒤는 {@link #fillEvenings}가 채운다.
+	 * 희망 예산이 있으면 아직 동선에 없는 고른 카테고리의 장소를, 그다음 돈을 쓰는 장소를 먼저 넣되, 하루 예산을 넘기게 되는 장소는
+	 * 넣지 않는다.
+	 *
+	 * @param budget 희망 예산. 정하지 않았으면 null이고 지출을 보지 않는다
 	 */
-	void fillSpareTime(LatLng stay, List<LocalDate> dates, List<List<Slot>> days, List<Stop> recommended) {
+	void fillSpareTime(LatLng stay, List<LocalDate> dates, List<List<Slot>> days, List<Stop> recommended,
+			Budget budget) {
 		Set<Long> used = new HashSet<>();
 		days.forEach(day -> markUsed(day, used));
 		boolean filled = true;
 		while (filled) {
 			filled = false;
 			for (int d = 0; d < days.size(); d++) {
-				List<Slot> day = withOneMore(stay, dates.get(d), days.get(d),
-						recommended.stream().filter(stop -> !used.contains(stop.placeId())).toList());
+				List<Stop> left = recommended.stream().filter(stop -> !used.contains(stop.placeId())).toList();
+				List<Slot> day = budget == null ? null
+						: withOneMore(stay, dates.get(d), days.get(d), ofMissingCategories(left, days, budget), budget);
+				if (day == null) {
+					day = withOneMore(stay, dates.get(d), days.get(d), left, budget);
+				}
 				if (day != null) {
 					days.set(d, day);
 					markUsed(day, used);
@@ -54,19 +67,29 @@ class DayFiller {
 		}
 	}
 
+	/** 여행에서 골랐지만 아직 어느 날에도 없는 카테고리의 장소. 음식은 식사 자리에 늘 들어가 카페는 뺀다 */
+	private static List<Stop> ofMissingCategories(List<Stop> stops, List<List<Slot>> days, Budget budget) {
+		Set<String> present = new HashSet<>();
+		days.forEach(day -> day.stream()
+				.filter(slot -> !slot.isReserved())
+				.forEach(slot -> present.add(slot.stop().category())));
+		return stops.stream()
+				.filter(stop -> stop.kind() == Kind.SIGHT && budget.chosenCategories().contains(stop.category())
+						&& !present.contains(stop.category()))
+				.toList();
+	}
+
 	private static void markUsed(List<Slot> day, Set<Long> used) {
 		day.stream().filter(slot -> !slot.isReserved()).forEach(slot -> used.add(slot.stop().placeId()));
 	}
 
 	/** 기다리는 식사 앞에 추천 장소 한 곳을 넣은 하루. 넣을 곳이 없으면 null이다 */
-	private List<Slot> withOneMore(LatLng stay, LocalDate date, List<Slot> day, List<Stop> recommended) {
+	private List<Slot> withOneMore(LatLng stay, LocalDate date, List<Slot> day, List<Stop> recommended,
+			Budget budget) {
 		if (day.stream().filter(slot -> slot.meal() == null).count() >= candidateProperties.recommendedMaxPerDay()) {
 			return null;
 		}
-		boolean cafeAllowed = day.stream()
-				.filter(slot -> !slot.isReserved() && slot.stop().kind() == Kind.CAFE)
-				.count() < MAX_CAFES_PER_DAY;
-		List<Stop> allowed = recommended.stream().filter(stop -> cafeAllowed || stop.kind() != Kind.CAFE).toList();
+		List<Stop> allowed = withinCafeLimit(day, recommended);
 		List<Timed> current = timeline.schedule(stay, date, day);
 		int segmentStart = 0;
 		for (int i = 0; i < day.size(); i++) {
@@ -74,7 +97,7 @@ class DayFiller {
 				continue;
 			}
 			if (current.get(i).waitMinutes() > 0) {
-				List<Slot> filled = fillBefore(stay, date, day, segmentStart, i, current.get(i), allowed);
+				List<Slot> filled = fillBefore(stay, date, day, segmentStart, i, current.get(i), allowed, budget);
 				if (filled != null) {
 					return filled;
 				}
@@ -84,20 +107,92 @@ class DayFiller {
 		return null;
 	}
 
+	private static List<Stop> withinCafeLimit(List<Slot> day, List<Stop> stops) {
+		boolean cafeAllowed = day.stream()
+				.filter(slot -> !slot.isReserved() && slot.stop().kind() == Kind.CAFE)
+				.count() < MAX_CAFES_PER_DAY;
+		return stops.stream().filter(stop -> cafeAllowed || stop.kind() != Kind.CAFE).toList();
+	}
+
+	/**
+	 * 희망 예산이 남는 날은 저녁 식사 뒤에 추천 장소를 한 곳 더 넣는다. 음식점을 정한 뒤에 부른다 (저녁 자리의 위치가 있어야 한다).
+	 * 저녁이 일정의 끝이고 하루 최대 수에 자리가 있는 날만 채운다. 밤에 닫혀 있을 수 있는 운영시간 확인 필요 장소와
+	 * 어두우면 위험할 수 있는 자연관광은 넣지 않는다.
+	 */
+	void fillEvenings(LatLng stay, List<LocalDate> dates, List<List<Slot>> days, List<Stop> recommended,
+			Budget budget) {
+		if (budget == null) {
+			return;
+		}
+		Set<Long> used = new HashSet<>();
+		days.forEach(day -> markUsed(day, used));
+		for (int d = 0; d < days.size(); d++) {
+			List<Slot> day = days.get(d);
+			if (day.isEmpty() || day.getLast().meal() != MealType.DINNER
+					|| day.stream().filter(slot -> slot.meal() == null).count() >= candidateProperties.maxPerDay()) {
+				continue;
+			}
+			List<Stop> open = withinCafeLimit(day, recommended).stream()
+					.filter(stop -> !used.contains(stop.placeId()) && stop.hours().type() != HoursType.UNKNOWN
+							&& !Category.NA.name().equals(stop.category()))
+					.toList();
+			List<Slot> filled = withEvening(stay, dates.get(d), day, ofMissingCategories(open, days, budget), budget);
+			if (filled == null) {
+				filled = withEvening(stay, dates.get(d), day, open, budget);
+			}
+			if (filled != null) {
+				days.set(d, filled);
+				markUsed(filled, used);
+			}
+		}
+	}
+
+	/** 저녁 식사 뒤에 점수가 가장 높은 장소를 붙인 하루. 하루 예산 안에서 넣을 곳이 없으면 null이다 */
+	private List<Slot> withEvening(LatLng stay, LocalDate date, List<Slot> day, List<Stop> stops, Budget budget) {
+		int at = day.size();
+		int spent = spentKrw(day);
+		List<Slot> best = null;
+		double bestScore = Double.NEGATIVE_INFINITY;
+		for (Stop stop : stops) {
+			List<Slot> candidate = with(day, at, stop);
+			int total = spentKrw(candidate);
+			List<Timed> timed = budget.dailyBaseKrw() + total > budget.perDayKrw() ? null
+					: timeline.schedule(stay, date, candidate);
+			if (timed == null) {
+				continue;
+			}
+			double score = score(stay, candidate, at, timed.get(at).waitMinutes()) + spendScore(total - spent);
+			if (score > bestScore) {
+				best = candidate;
+				bestScore = score;
+			}
+		}
+		return best;
+	}
+
+	/** 예산 안에서 더 쓰는 만큼을 인기도 신호로 친다 */
+	private double spendScore(int addedKrw) {
+		return (double) addedKrw / properties.budgetSignalKrw() * candidateProperties.signalWeightM();
+	}
+
 	/** 앞 식사 다음({@code from})부터 기다리는 식사({@code mealAt}) 앞까지에서 점수가 가장 높은 장소와 자리 */
 	private List<Slot> fillBefore(LatLng stay, LocalDate date, List<Slot> day, int from, int mealAt, Timed meal,
-			List<Stop> recommended) {
+			List<Stop> recommended, Budget budget) {
+		int spent = spentKrw(day);
 		List<Slot> best = null;
 		double bestScore = Double.NEGATIVE_INFINITY;
 		for (Stop stop : recommended) {
+			int added = budget == null ? 0 : spentKrw(with(day, from, stop)) - spent;
+			if (added > 0 && budget.dailyBaseKrw() + spent + added > budget.perDayKrw()) {
+				continue;
+			}
 			for (int at = from; at <= mealAt; at++) {
-				List<Slot> candidate = new ArrayList<>(day);
-				candidate.add(at, Slot.of(stop));
+				List<Slot> candidate = with(day, at, stop);
 				List<Timed> timed = timeline.schedule(stay, date, candidate);
 				if (timed == null || timed.get(mealAt + 1).arrive() - meal.arrive() > meal.waitMinutes()) {
 					continue;
 				}
-				double score = score(stay, candidate, at, timed.get(at).waitMinutes());
+				double score = score(stay, candidate, at, timed.get(at).waitMinutes()) + spendScore(added);
 				if (score > bestScore) {
 					best = candidate;
 					bestScore = score;
@@ -105,6 +200,20 @@ class DayFiller {
 			}
 		}
 		return best;
+	}
+
+	private static List<Slot> with(List<Slot> day, int at, Stop stop) {
+		List<Slot> added = new ArrayList<>(day);
+		added.add(at, Slot.of(stop));
+		return added;
+	}
+
+	/** 그날 장소들에 드는 돈 (식사 자리 제외. 두 끼 식비는 예산의 하루 기본값에 있다) */
+	private static int spentKrw(List<Slot> day) {
+		return PlaceSpending.Spend.ofDay(day.stream()
+				.filter(slot -> slot.meal() == null)
+				.map(slot -> slot.stop().spend())
+				.toList());
 	}
 
 	/**
