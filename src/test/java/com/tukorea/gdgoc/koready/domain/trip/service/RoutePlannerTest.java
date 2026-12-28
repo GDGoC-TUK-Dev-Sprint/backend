@@ -34,7 +34,7 @@ class RoutePlannerTest {
 
 	private final RouteProperties properties = new RouteProperties(LocalTime.of(9, 0), LocalTime.of(21, 0), 1000, 1.3,
 			67, 333, 10, LocalTime.of(11, 30), LocalTime.of(13, 30), LocalTime.of(17, 30), LocalTime.of(19, 30), 60, 1000);
-	private final CandidateProperties candidateProperties = new CandidateProperties(3000, 1000, 3, 5, 6);
+	private final CandidateProperties candidateProperties = new CandidateProperties(3000, 1000, 3, 5);
 	private final DayTimeline timeline = new DayTimeline(new EstimatedLegRouter(properties), properties);
 	private final RoutePlanner planner = new RoutePlanner(timeline,
 			new DayFiller(timeline, properties, candidateProperties), properties, candidateProperties);
@@ -62,12 +62,23 @@ class RoutePlannerTest {
 	}
 
 	@Test
-	void noDayGoesOverMaxPerDay() {
+	void placesAreSpreadEvenlyOverDays() {
 		List<RoutePlanner.Stop> stops = IntStream.range(0, 12).mapToObj(i -> stop(0.003 + i * 0.0002, 0.0)).toList();
 
 		RoutePlanner.Plan plan = plan(TWO_DAYS, stops);
 
 		assertThat(plan.days()).allSatisfy(day -> assertThat(day).hasSize(6));
+		assertThat(plan.unscheduled()).isEmpty();
+	}
+
+	/** 하루에 넣는 수에는 상한이 없다. 권장 최대(5곳)를 넘어도 그 날에 다 넣는다 */
+	@Test
+	void oneDayTakesMoreThanRecommendedMax() {
+		List<RoutePlanner.Stop> stops = IntStream.range(0, 7).mapToObj(i -> stop(0.003 + i * 0.0002, 0.0)).toList();
+
+		RoutePlanner.Plan plan = plan(ONE_DAY, stops);
+
+		assertThat(plan.days().get(0)).hasSizeGreaterThan(5);
 		assertThat(plan.unscheduled()).isEmpty();
 	}
 

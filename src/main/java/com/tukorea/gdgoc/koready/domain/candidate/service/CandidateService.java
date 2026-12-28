@@ -89,7 +89,7 @@ public class CandidateService implements RecommendedPlaces {
 
 	private CandidatePage.Guide guide(int days) {
 		return new CandidatePage.Guide(days, days * properties.recommendedMinPerDay(),
-				days * properties.recommendedMaxPerDay(), properties.maxPerDay());
+				days * properties.recommendedMaxPerDay());
 	}
 
 	private CandidateItem item(CandidateRepository.CandidateRow row, Set<String> chosen, Language language) {

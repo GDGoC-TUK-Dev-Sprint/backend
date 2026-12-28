@@ -36,7 +36,7 @@ KOREADY API 서버.
 ### 다른 도메인에서 쓰는 것
 - 여행은 `TripService.findMyTrip(userId, tripId)`로 찾고(없거나 남의 여행이면 `404 TRIP_NOT_FOUND`), 여행 요약 응답은 `TripService.toResponse`로 만든다. 지연 로딩이 있어 트랜잭션 안에서 부른다
 - 국적·카테고리·지역은 `domain.meta.entity`의 enum, 장소는 `PlaceRepository`, 장소 요약 응답은 `domain.place.dto.PlaceSummary`를 쓴다
-- 하루 최대 장소 수는 장소 후보와 같은 값(`CandidateProperties.maxPerDay()`)을 쓴다
+- 하루에 넣을 수 있는 장소 수에는 상한이 없다. 권장 수(`CandidateProperties.recommendedMinPerDay()`·`recommendedMaxPerDay()`)는 안내와 하루 자동 채우기·날짜별 고르게 나누기에만 쓴다
 
 ## 구현 규칙
 - 경비 응답은 항목별 범위(최소~최대)와 근거 데이터 출처를 함께 내려준다

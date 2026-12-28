@@ -13,7 +13,6 @@ public enum ErrorCode {
 
 	INVALID_REQUEST(HttpStatus.BAD_REQUEST, "요청 값이 올바르지 않습니다"),
 	OUT_OF_SERVICE_AREA(HttpStatus.BAD_REQUEST, "숙소 위치가 서울 밖입니다"),
-	TOO_MANY_PLACES(HttpStatus.BAD_REQUEST, "담은 장소가 일수 × 하루 최대 수를 넘습니다"),
 	PLACE_NOT_SELECTABLE(HttpStatus.BAD_REQUEST, "후보가 아닌 장소입니다"),
 	ORDER_MISMATCH(HttpStatus.BAD_REQUEST, "순서 변경 목록이 그 일자의 항목과 다릅니다"),
 
@@ -34,7 +33,6 @@ public enum ErrorCode {
 	ROUTE_NOT_CREATED(HttpStatus.CONFLICT, "동선을 만들기 전입니다"),
 	TRIP_COMPLETED(HttpStatus.CONFLICT, "끝난 여행은 바꿀 수 없습니다"),
 	DAY_PASSED(HttpStatus.CONFLICT, "지난 일자에는 장소를 넣을 수 없습니다"),
-	DAY_FULL(HttpStatus.CONFLICT, "그 일자의 장소가 하루 최대 수입니다"),
 	PLACE_ALREADY_IN_TRIP(HttpStatus.CONFLICT, "다른 일자에 이미 있는 장소입니다"),
 	TRIP_NOT_COMPLETED(HttpStatus.CONFLICT, "끝난 확정 여행이 아닙니다"),
 	EXPENSES_NOT_SAVED(HttpStatus.CONFLICT, "실제 지출을 저장하기 전입니다"),

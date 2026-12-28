@@ -1,6 +1,5 @@
 package com.tukorea.gdgoc.koready.domain.trip.service;
 
-import com.tukorea.gdgoc.koready.domain.candidate.config.CandidateProperties;
 import com.tukorea.gdgoc.koready.domain.exchange.service.ExchangeService;
 import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.domain.place.repository.PlaceRepository;
@@ -53,7 +52,6 @@ public class TripDayService {
 	private final TripDayAssembler assembler;
 	private final ExchangeService exchangeService;
 	private final PlaceRepository places;
-	private final CandidateProperties candidateProperties;
 	private final Clock clock;
 
 	/** 일자별 일정. 동선을 만들기 전이면 {@code 409 ROUTE_NOT_CREATED}, 없는 일자면 {@code 404 DAY_NOT_FOUND}다 */
@@ -92,7 +90,7 @@ public class TripDayService {
 	 * 다른 일자에 겹쳐 넣는 요청이 함께 통과하지 않게 일자 행에 앞서 사용자 행도 잠근다.
 	 *
 	 * @throws ApiException 끝난 여행이면 {@code 409 TRIP_COMPLETED}, 다른 일자에 있는 장소면 {@code 409 PLACE_ALREADY_IN_TRIP},
-	 *         지난 일자면 {@code 409 DAY_PASSED}, 하루 최대 장소 수가 찼으면 {@code 409 DAY_FULL},
+	 *         지난 일자면 {@code 409 DAY_PASSED},
 	 *         후보 범위 밖이거나 그날 열지 않는 행사면 {@code 400 PLACE_NOT_SELECTABLE}
 	 */
 	@Transactional
@@ -117,9 +115,6 @@ public class TripDayService {
 		}
 		LatLng stay = stayLocation(trip, language);
 		DayVisits visits = DayVisits.of(day, stay);
-		if (visits.placeCount() >= candidateProperties.maxPerDay()) {
-			throw new ApiException(ErrorCode.DAY_FULL);
-		}
 		if (places.findCandidateIds(List.of(placeId), day.getTripDate(), day.getTripDate()).isEmpty()) {
 			throw new ApiException(ErrorCode.PLACE_NOT_SELECTABLE, Map.of("placeIds", List.of(placeId)));
 		}

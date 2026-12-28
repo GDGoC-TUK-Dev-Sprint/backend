@@ -18,10 +18,9 @@ class CandidatePropertiesTest {
 	@Test
 	void bindsSettings() {
 		runner.withPropertyValues("koready.candidate.signal-weight-m=3000", "koready.candidate.near-stay-m=1000",
-						"koready.candidate.recommended-min-per-day=3", "koready.candidate.recommended-max-per-day=5",
-						"koready.candidate.max-per-day=6")
+						"koready.candidate.recommended-min-per-day=6", "koready.candidate.recommended-max-per-day=10")
 				.run(context -> assertThat(context.getBean(CandidateProperties.class))
-						.isEqualTo(new CandidateProperties(3000, 1000, 3, 5, 6)));
+						.isEqualTo(new CandidateProperties(3000, 1000, 6, 10)));
 	}
 
 	@Test

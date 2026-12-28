@@ -226,11 +226,13 @@ class RoutePlanner {
 	}
 
 	/**
-	 * 하루 최대 수를 넘는 묶음에서 중심에서 먼 장소부터 자리가 있는 가장 가까운 묶음으로 옮긴다.
-	 * 장소 수가 일수 × 하루 최대 수 이하라 자리는 늘 있다 (요청 검사).
+	 * 권장 최대 수를 넘는 묶음에서 중심에서 먼 장소부터 자리가 있는 가장 가까운 묶음으로 옮겨 날마다 고르게 나눈다.
+	 * 하루에 넣을 수 있는 수에는 상한이 없다. 기준은 권장 최대와 평균(올림) 중 큰 값이라 장소가 많아 모두 넘치면
+	 * 평균까지만 맞추고, 옮길 자리는 늘 있다.
 	 */
 	private void fitCapacity(List<Group> groups) {
-		int max = candidateProperties.maxPerDay();
+		int total = groups.stream().mapToInt(group -> group.stops.size()).sum();
+		int max = Math.max(candidateProperties.recommendedMaxPerDay(), (total + groups.size() - 1) / groups.size());
 		for (Group group : groups) {
 			while (group.stops.size() > max) {
 				Stop farthest = group.stops.stream()
@@ -249,7 +251,7 @@ class RoutePlanner {
 	/**
 	 * 장소가 적은 묶음에 다른 묶음의 가장 가까운 장소를 옮겨 묶음마다 최소 ⌊장소 수 ÷ 묶음 수⌋ − 1곳을 둔다
 	 * (9곳·3일이면 하루 2곳 이상). 먼 장소 하나가 혼자 한 날을 차지하지 않게 한다. 주는 묶음은 옮긴 뒤에도 최소 수 이상이고,
-	 * 받는 묶음은 최소 수보다 적으므로 하루 최대 수를 넘지 않는다.
+	 * 받는 묶음은 최소 수보다 적다.
 	 */
 	private static void balance(List<Group> groups, int stopCount) {
 		int min = stopCount / groups.size() - 1;
@@ -346,7 +348,7 @@ class RoutePlanner {
 	}
 
 	/**
-	 * 장소를 옮길 날: 그 장소가 여는 날 중 자리가 있고 {@code accepts}를 지키는 날에서, 그날 장소들의 가운데(장소가 없으면 숙소)가
+	 * 장소를 옮길 날: 그 장소가 여는 날 중 {@code accepts}를 지키는 날에서, 그날 장소들의 가운데(장소가 없으면 숙소)가
 	 * 가장 가까운 날 (같으면 앞 날짜). 없으면 null
 	 */
 	private Integer nearestDay(LatLng stay, List<LocalDate> dates, List<List<Stop>> days, Stop stop, int except,
@@ -354,8 +356,7 @@ class RoutePlanner {
 		Integer best = null;
 		double bestDistance = 0;
 		for (int d = 0; d < days.size(); d++) {
-			if (d == except || days.get(d).size() >= candidateProperties.maxPerDay()
-					|| !stop.hours().opensOn(dates.get(d))) {
+			if (d == except || !stop.hours().opensOn(dates.get(d))) {
 				continue;
 			}
 			double distance = distance(centroid(days.get(d), stay), stop.location());
@@ -454,12 +455,10 @@ class RoutePlanner {
 			}
 		}
 		for (int d = 0; best == null && d < days.size(); d++) {
-			if (days.get(d).stream().filter(slot -> slot.meal() == null).count() < candidateProperties.maxPerDay()) {
-				List<Slot> visited = new ArrayList<>(days.get(d));
-				visited.add(Slot.of(restaurant));
-				best = timeline.bestOrder(stay, dates.get(d), visited);
-				bestDay = d;
-			}
+			List<Slot> visited = new ArrayList<>(days.get(d));
+			visited.add(Slot.of(restaurant));
+			best = timeline.bestOrder(stay, dates.get(d), visited);
+			bestDay = d;
 		}
 		if (best == null) {
 			unscheduled.put(restaurant.placeId(), UnscheduledReason.NOT_ENOUGH_TIME);

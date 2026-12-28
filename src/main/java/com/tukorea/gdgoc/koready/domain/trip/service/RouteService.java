@@ -122,16 +122,13 @@ public class RouteService {
 	}
 
 	/**
-	 * 같은 장소가 두 번이면 {@code 400 INVALID_REQUEST}, 일수 × 하루 최대 수를 넘으면 {@code 400 TOO_MANY_PLACES},
+	 * 같은 장소가 두 번이면 {@code 400 INVALID_REQUEST}, 
 	 * 후보 범위(장소 후보와 같다) 밖이거나 없는 장소면 {@code 400 PLACE_NOT_SELECTABLE}과 그 장소 ID들({@code placeIds}, 요청 순서)이다.
 	 * 조건을 다시 저장해 기간이 바뀌면 담아 둔 축제·행사가 기간 밖이 될 수 있어, 앱이 어느 장소를 뺄지 알게 한다.
 	 */
 	private void validate(Trip trip, List<Long> placeIds) {
 		if (new HashSet<>(placeIds).size() != placeIds.size()) {
 			new FieldErrors().add("placeIds", "같은 장소가 두 번 있습니다").throwIfAny();
-		}
-		if (placeIds.size() > trip.getDays() * candidateProperties.maxPerDay()) {
-			throw new ApiException(ErrorCode.TOO_MANY_PLACES);
 		}
 		Set<Long> candidates = new HashSet<>(places.findCandidateIds(placeIds, trip.getStartDate(), trip.getEndDate()));
 		List<Long> notSelectable = placeIds.stream().filter(id -> !candidates.contains(id)).toList();
