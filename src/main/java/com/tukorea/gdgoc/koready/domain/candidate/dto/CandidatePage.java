@@ -14,7 +14,7 @@ public record CandidatePage(Guide guide, List<CandidateItem> items, int page, in
 	}
 
 	/**
-	 * 권장 장소 수 안내 ("3일 일정에는 9~15곳을 추천해요. 하루 최대 6곳까지 넣을 수 있어요.").
+	 * 권장 장소 수 안내 ("3일 일정에는 18~27곳을 추천해요. 하루 최대 9곳까지 넣을 수 있어요.").
 	 *
 	 * @param days 여행 일수
 	 */

@@ -15,11 +15,14 @@ import com.tukorea.gdgoc.koready.domain.expense.entity.ExpenseItem;
 import com.tukorea.gdgoc.koready.domain.expense.repository.CostStatsRepository;
 import com.tukorea.gdgoc.koready.domain.expense.repository.TripScheduleRepository;
 import com.tukorea.gdgoc.koready.domain.place.entity.FeeType;
+import com.tukorea.gdgoc.koready.domain.place.entity.Place;
 import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
+import com.tukorea.gdgoc.koready.domain.trip.service.PlaceSpending;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -263,6 +266,35 @@ class CostCalculatorTest {
 		calculator.calculate(trip);
 
 		verify(schedule).findFees(argThat(ids -> ids.size() == 1));
+	}
+
+	@Test
+	void placeSpendingFollowsTheEstimateRules() {
+		TripScheduleRepository.ClassFeeRange exhibition = classFee("VE07", 3_000, 10_000);
+		when(schedule.findClassFeeRanges(5)).thenReturn(List.of(exhibition));
+		List<Place> places = List.of(place(1, "SH", "SH01", FeeType.UNKNOWN), place(2, "SH", "SH06", FeeType.UNKNOWN),
+				place(3, "EX", "EX07", FeeType.FREE), place(4, "FD", "FD05", FeeType.UNKNOWN),
+				place(5, "VE", "VE07", FeeType.VARIES), place(6, "VE", "VE07", FeeType.UNKNOWN));
+
+		PlaceSpending.Estimate estimate = calculator.placeSpending("JP", places);
+
+		assertThat(estimate.dailyBaseKrw()).isEqualTo(23_000); // 두 끼 16,000~30,000의 중간값
+		assertThat(estimate.byPlace()).isEqualTo(Map.of(
+				1L, new PlaceSpending.Spend(50_000, 0, 0),
+				2L, new PlaceSpending.Spend(15_000, 0, 0),
+				3L, new PlaceSpending.Spend(0, 10_000, 0),
+				4L, new PlaceSpending.Spend(0, 0, 8_500),
+				5L, new PlaceSpending.Spend(0, 0, 3_000),
+				6L, PlaceSpending.Spend.NONE)); // 요금 미상은 돈이 드는 곳으로 치지 않는다
+	}
+
+	private static Place place(long id, String class1, String class2, FeeType feeType) {
+		Place place = mock(Place.class);
+		when(place.getId()).thenReturn(id);
+		when(place.getClass1Code()).thenReturn(class1);
+		when(place.getClass2Code()).thenReturn(class2);
+		when(place.getFeeType()).thenReturn(feeType);
+		return place;
 	}
 
 	private void givenItems(TripScheduleRepository.ItemRef... items) {

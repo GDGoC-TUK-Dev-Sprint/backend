@@ -7,14 +7,18 @@ import com.tukorea.gdgoc.koready.domain.expense.repository.CostStatsRepository;
 import com.tukorea.gdgoc.koready.domain.expense.repository.TripScheduleRepository;
 import com.tukorea.gdgoc.koready.domain.place.entity.FeeAudience;
 import com.tukorea.gdgoc.koready.domain.place.entity.FeeType;
+import com.tukorea.gdgoc.koready.domain.place.entity.Place;
+import com.tukorea.gdgoc.koready.domain.trip.entity.MealType;
 import com.tukorea.gdgoc.koready.domain.trip.entity.Trip;
 import com.tukorea.gdgoc.koready.domain.trip.entity.TripDay;
+import com.tukorea.gdgoc.koready.domain.trip.service.PlaceSpending;
 import com.tukorea.gdgoc.koready.global.exception.ApiException;
 import com.tukorea.gdgoc.koready.global.exception.ErrorCode;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -150,6 +154,64 @@ class CostCalculator {
 		return new CostEstimate(result, sources, List.copyOf(statMonths), fees.unknownPlaces(), fareUnavailableLegs);
 	}
 
+	/**
+	 * 장소마다 일정에 넣으면 늘어나는 지출. 쇼핑·기타·카페·식비는 범위의 중간값, 입장료는 하한이다
+	 * (요금을 모르는 장소를 돈이 드는 곳으로 치지 않게).
+	 */
+	PlaceSpending.Estimate placeSpending(String countryCode, Collection<Place> places) {
+		Map<ExpenseItem, CostEstimate.Range> statPerDay = statPerDay(countryCode, new TreeSet<>());
+		CostEstimate.Range shopping = statPerDay.getOrDefault(ExpenseItem.SHOPPING, CostEstimate.Range.ZERO);
+		CostEstimate.Range leisure = statPerDay.getOrDefault(ExpenseItem.OTHER, CostEstimate.Range.ZERO);
+		List<TripScheduleRepository.ItemRef> items = places.stream()
+				.<TripScheduleRepository.ItemRef>map(PlaceAsDay::new)
+				.toList();
+		Map<Long, CostEstimate.Range> fees = feeByDay(items).byDay();
+		Map<Long, PlaceSpending.Spend> byPlace = new HashMap<>();
+		for (TripScheduleRepository.ItemRef item : items) {
+			int own = isCafe(item) ? (int) perCafe().mid()
+					: fees.getOrDefault(item.getPlaceId(), CostEstimate.Range.ZERO).min();
+			byPlace.put(item.getPlaceId(), new PlaceSpending.Spend(
+					isShopping(item) ? (int) shopping.scaled(shoppingWeight(item)).mid() : 0,
+					isLeisure(item) ? (int) leisure.mid() : 0,
+					own));
+		}
+		return new PlaceSpending.Estimate((int) perMeal().times(MIN_MEALS_PER_DAY).mid(), byPlace);
+	}
+
+	/** 아직 일정에 넣지 않은 장소. 장소마다 하루로 보아 일자별 계산에서 장소별 금액을 얻는다 */
+	private record PlaceAsDay(Place place) implements TripScheduleRepository.ItemRef {
+
+		@Override
+		public Long getDayId() {
+			return place.getId();
+		}
+
+		@Override
+		public MealType getMealType() {
+			return null;
+		}
+
+		@Override
+		public Long getPlaceId() {
+			return place.getId();
+		}
+
+		@Override
+		public FeeType getFeeType() {
+			return place.getFeeType();
+		}
+
+		@Override
+		public String getClass1Code() {
+			return place.getClass1Code();
+		}
+
+		@Override
+		public String getClass2Code() {
+			return place.getClass2Code();
+		}
+	}
+
 	/** 쇼핑·기타의 1일 1인 범위. 통계가 없는 국적이면 빈 맵. 계산에 쓴 달을 usedMonths에 담는다 */
 	private Map<ExpenseItem, CostEstimate.Range> statPerDay(String countryCode, Set<String> usedMonths) {
 		List<CostStatsRepository.MonthStat> months =
@@ -209,12 +271,6 @@ class CostCalculator {
 	/** 일자별 식비 범위 = 식사 수(식사 일정 수, 적어도 두 끼) × 1끼 단가 범위 + 카페 수 × 카페 1곳 단가 범위 */
 	private Map<Long, CostEstimate.Range> foodByDay(List<TripDay> days,
 			List<TripScheduleRepository.ItemRef> scheduleItems) {
-		int min = Math.max(0, properties.mealPriceMinKrw());
-		int max = Math.max(min, properties.mealPriceMaxKrw());
-		CostEstimate.Range perMeal = new CostEstimate.Range(min, max);
-		int cafeMin = Math.max(0, properties.cafePriceMinKrw());
-		int cafeMax = Math.max(cafeMin, properties.cafePriceMaxKrw());
-		CostEstimate.Range perCafe = new CostEstimate.Range(cafeMin, cafeMax);
 		Map<Long, Integer> mealCounts = new HashMap<>();
 		Map<Long, Integer> cafeCounts = new HashMap<>();
 		for (TripScheduleRepository.ItemRef item : scheduleItems) {
@@ -226,11 +282,23 @@ class CostCalculator {
 		}
 		Map<Long, CostEstimate.Range> byDay = new HashMap<>();
 		for (TripDay day : days) {
-			CostEstimate.Range meals = perMeal.times(Math.max(MIN_MEALS_PER_DAY, mealCounts.getOrDefault(day.getId(), 0)));
-			CostEstimate.Range cafes = perCafe.times(cafeCounts.getOrDefault(day.getId(), 0));
+			CostEstimate.Range meals = perMeal().times(Math.max(MIN_MEALS_PER_DAY, mealCounts.getOrDefault(day.getId(), 0)));
+			CostEstimate.Range cafes = perCafe().times(cafeCounts.getOrDefault(day.getId(), 0));
 			byDay.put(day.getId(), meals.plus(cafes));
 		}
 		return byDay;
+	}
+
+	/** 식사 1끼 단가 범위 */
+	private CostEstimate.Range perMeal() {
+		int min = Math.max(0, properties.mealPriceMinKrw());
+		return new CostEstimate.Range(min, Math.max(min, properties.mealPriceMaxKrw()));
+	}
+
+	/** 카페 1곳 단가 범위 */
+	private CostEstimate.Range perCafe() {
+		int min = Math.max(0, properties.cafePriceMinKrw());
+		return new CostEstimate.Range(min, Math.max(min, properties.cafePriceMaxKrw()));
 	}
 
 	/** 쇼핑 장소가 통계 금액에서 차지하는 비율. 전문상가·시장·기타쇼핑시설은 설정값(0~1), 나머지는 1 */

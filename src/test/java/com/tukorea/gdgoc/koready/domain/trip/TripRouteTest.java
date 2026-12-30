@@ -132,18 +132,21 @@ class TripRouteTest {
 
 		@Test
 		void fullDaysAreNotFilled() {
-			// 당일 여행에 권장 최대(5곳)를 넘겨 담으면 식사 자리만 더한다
+			// 당일 여행에 권장 최대(9곳)만큼 담으면 식사 자리만 더한다
 			userId = insertUser();
 			tripId = createTrip(userId, TRIP.replace("2026-11-12", "2026-11-10"));
-			long[] six = {placeA, placeB, placeC, placeD,
+			long[] nine = {placeA, placeB, placeC, placeD,
 					insertPlace("TR5", "시험 장소 5", 0.0025, "UNKNOWN", 30),
-					insertPlace("TR6", "시험 장소 6", -0.0025, "UNKNOWN", 30)};
+					insertPlace("TR6", "시험 장소 6", -0.0025, "UNKNOWN", 30),
+					insertPlace("TR7", "시험 장소 7", 0.003, "UNKNOWN", 30),
+					insertPlace("TR8", "시험 장소 8", -0.003, "UNKNOWN", 30),
+					insertPlace("TR9", "시험 장소 9", 0.0035, "UNKNOWN", 30)};
 			flush();
 
-			assertThat(route(six)).hasStatus(HttpStatus.CREATED);
+			assertThat(route(nine)).hasStatus(HttpStatus.CREATED);
 
 			assertThat(savedPlaceIds("AUTO_FILL")).isEmpty();
-			assertThat(savedPlaceIds("SELECTED")).hasSize(6);
+			assertThat(savedPlaceIds("SELECTED")).hasSize(9);
 			assertThat(savedPlaceIds("MEAL")).hasSize(2);
 		}
 
@@ -333,10 +336,10 @@ class TripRouteTest {
 
 		@Test
 		void moreThanDaysTimesMaxPerDayIsTooMany() {
-			// 3일 × 6곳 = 18곳을 넘는다. 장소 수는 후보 범위보다 먼저 본다
-			long[] nineteen = LongStream.rangeClosed(1, 19).map(i -> -i).toArray();
+			// 3일 × 9곳 = 27곳을 넘는다. 장소 수는 후보 범위보다 먼저 본다
+			long[] tooMany = LongStream.rangeClosed(1, 28).map(i -> -i).toArray();
 
-			assertError(route(nineteen), HttpStatus.BAD_REQUEST, "TOO_MANY_PLACES");
+			assertError(route(tooMany), HttpStatus.BAD_REQUEST, "TOO_MANY_PLACES");
 		}
 
 		@Test
